@@ -22,7 +22,7 @@ export type MilestoneInput = {
   receiver?: string
   provider?: string
   unit?: string
-  // Live stock: transfer one unit of the seller's own Zenflows resource instead
+  // Live stock: transfer the sold units of the seller's own Zenflows resource instead
   // of raising a stand-in; the destination is marked instead of the source.
   source_resource_id?: string
 }

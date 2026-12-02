@@ -520,7 +520,10 @@ For stock sales:
 - One listing maps a catalog resource to a Medusa product.
 - Each variant represents a specific saleable configuration.
 - Each variant has an explicit physical stock mapping or allocation.
-- Start with one product, one variant, one physical resource, quantity one.
+- Start with one product, one variant, one physical resource. The seller sets
+  how many units are on sale (signed `commerce.listing.stock`), bounded by the
+  resource's Zenflows on-hand quantity less reserved units; a buyer buys k units
+  in one line and the delivery transfers k (see TESTING.md, "Stock: units on sale").
 
 For builds:
 

@@ -78,13 +78,15 @@ def operation(path, body):
     path = path.split("?")[0]
     if path == "/dev/interfacer/listings" and isinstance(body, dict) and body.get("resource") and body.get("dpp"):
         return "commerce.listing.create", {"resource": body["resource"], "dpp": body["dpp"]}, body.get("actingPersonId", SELLER)
-    match = re.fullmatch(r"/dev/interfacer/listings/([^/]+)/(publish|checkout)", path)
+    match = re.fullmatch(r"/dev/interfacer/listings/([^/]+)/(publish|checkout|stock)", path)
     if match:
         lid, action = match.groups()
         bindings = rows("interfacer_listing_binding", "id", lid)
         person = bindings[0]["seller_agent_id"] if bindings else SELLER
         if action == "publish":
             return "commerce.listing.publish", {"listing_id": lid, "priceEUR": body.get("priceEUR")}, person
+        if action == "stock":
+            return "commerce.listing.stock", {"listing_id": lid, "available": body.get("available")}, person
         return "commerce.listing.checkout.setup", {"listing_id": lid}, person
     if path == "/dev/interfacer/build-orders" and body.get("cartId") and body.get("quoteId"):
         cart = rows("cart", "id", body["cartId"])

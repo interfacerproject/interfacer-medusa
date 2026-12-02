@@ -9,6 +9,7 @@ import { INTERFACER_MODULE } from "../../../../modules/interfacer"
 import type InterfacerService from "../../../../modules/interfacer/service"
 import { withSync } from "../../../../modules/interfacer/zenflows-outbox"
 import { openCasesFor } from "../../../../modules/interfacer/aftersale"
+import { readListingsStock } from "../../../../modules/interfacer/listing-stock"
 import { AUTHORIZATION_DAYS, STRIPE_PROVIDER_ID } from "../../../../modules/interfacer/settlement"
 
 export async function GET(req: MedusaRequest, res: MedusaResponse) {
@@ -16,7 +17,11 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   res.setHeader("Cache-Control", "no-store")
   const person = (await buyerScene(req)).buyer_person_id
   const integration = req.scope.resolve<InterfacerService>(INTERFACER_MODULE)
-  const listings = await integration.listListingBindings({ seller_agent_id: person }, { take: 500 })
+  const bindings = await integration.listListingBindings({ seller_agent_id: person }, { take: 500 })
+  // Units on sale (available), paid but not yet handed over (reserved); null
+  // until checkout setup. Delivered units leave the stock, so sold = orders.
+  const stock = await readListingsStock(req.scope, bindings.map(b => b.id))
+  const listings = bindings.map(b => ({ ...b, stock: stock.get(b.id) ?? null }))
   const catalog = await integration.listCatalogEntries({ owner_agent_id: person }, { take: 500, order: { revision: "ASC" } })
   const quotes = await integration.listBuildQuotes({ provider_person_id: person }, { take: 500 })
   const offers = quotes.length ? await integration.listBuildOffers({ quote_id: quotes.map(q => q.id) }, { take: 500 }) : []
@@ -32,7 +37,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   const orders: Record<string, unknown>[] = []
   for (let skip = 0; sold.size; skip += 100) {
     const { data } = await query.graph({ entity: "order", pagination: { skip, take: 100 },
-      fields: ["id", "status", "created_at", "summary.*", "items.variant_id", "payment_collections.payments.captured_at",
+      fields: ["id", "status", "created_at", "summary.*", "items.variant_id", "items.quantity", "payment_collections.payments.captured_at",
         "payment_collections.payments.canceled_at", "payment_collections.payments.provider_id"] })
     for (const order of data) {
       const ref = order.items?.length === 1 ? sold.get(order.items[0]?.variant_id ?? "") : undefined
@@ -47,8 +52,10 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
       // (Medusa 2.10's graph `total` is not computed here; the order summary is.)
       const total_eur = typeof ref.total_eur === "number" ? ref.total_eur
         : Number((order as any).summary?.current_order_total ?? 0)
+      // A stock order is one line of k units; a build carries its quoted pieces.
+      const quantity = ref.kind === "stock" ? Number(order.items?.[0]?.quantity ?? 1) : ref.quantity
       orders.push({ id: order.id, status: order.status, created_at: order.created_at, captured,
-        paid: captured || authorized, ...authorization, ...ref, total_eur })
+        paid: captured || authorized, ...authorization, ...ref, quantity, total_eur })
     }
     if (data.length < 100) break
   }

@@ -1,6 +1,6 @@
 // LIVE stock listing of a seller's REAL Zenflows Product resource. The seller
 // signs only {resource_id}; every listed fact is re-read from Zenflows. The
-// sale later transfers one unit of this very resource (no stand-in raise).
+// sale later transfers the sold units of this very resource (no stand-in raise).
 import type { MedusaContainer } from "@medusajs/framework/types"
 import { MedusaError } from "@medusajs/framework/utils"
 import { requireCommerceMode } from "./deployment"

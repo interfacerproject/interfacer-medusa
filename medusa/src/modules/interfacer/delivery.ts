@@ -6,6 +6,8 @@ import { createOrderFulfillmentWorkflow, markOrderFulfillmentAsDeliveredWorkflow
 import { seedCommerce } from "./commerce-context"
 import { requireCommerceMode } from "./deployment"
 import { LIVE_POLICY } from "./live-listing"
+import { sellableOnhand } from "./listing-stock"
+import { isUnitCount } from "./checkout-guard"
 import { INTERFACER_MODULE } from "./index"
 import type InterfacerService from "./service"
 import { assertMilestoneAllowed } from "./settlement"
@@ -41,7 +43,8 @@ async function receiptFacts(container: MedusaContainer, order: Awaited<ReturnTyp
   if (order.status === "canceled") refuse("interfacer_order_canceled")
   if (order.items?.length !== 1) refuse("interfacer_single_resource_order_required")
   const line = order.items[0]
-  if (Number(line.quantity) !== 1) refuse("interfacer_single_unit_required")
+  // All k units of the line are handed over together (no partial delivery).
+  if (!isUnitCount(line.quantity)) refuse("interfacer_whole_units_required")
   const integration = container.resolve<InterfacerService>(INTERFACER_MODULE)
   const [binding] = await integration.listListingBindings({ medusa_variant_id: line.variant_id ?? "" })
   if (!binding || binding.medusa_product_id !== line.product_id) refuse("interfacer_binding_missing")
@@ -89,8 +92,16 @@ export async function deliverOrder(container: MedusaContainer, orderId: string, 
     await verifyCommerceOperation(auth, "commerce.order.deliver", { order_id: orderId }, binding.seller_agent_id)
     if (line.requires_shipping) refuse("interfacer_local_collection_only")
     const [previousReceipt] = await integration.listReaReceipts({ order_id: orderId })
-    // Stripe: the buyer's payment is captured here, as the item is handed over.
-    if (!previousReceipt) await assertMilestoneAllowed(container, orderId, "stock")
+    const units = Number(line.quantity)
+    if (!previousReceipt) {
+      // Zenflows does not stop a transfer from overdrawing the seller's resource:
+      // the units must still be on hand (used or moved outside the marketplace?)
+      // before anything is captured or handed over.
+      const onhand = await sellableOnhand(container, binding, orderId)
+      if (onhand !== null && onhand < units) refuse("listing_resource_unavailable")
+      // Stripe: the buyer's payment is captured here, as the item is handed over.
+      await assertMilestoneAllowed(container, orderId, "stock")
+    }
     let active = (order.fulfillments ?? []).filter(f => !f.canceled_at)
     if (active.length > 1) refuse("interfacer_fulfillment_reconciliation_required")
     if (!active.length) {
@@ -98,14 +109,14 @@ export async function deliverOrder(container: MedusaContainer, orderId: string, 
       const option = await localCollectionOption(container)
       await createOrderFulfillmentWorkflow(container).run({ input: {
         order_id: orderId, location_id: context.stock_location_id, shipping_option_id: option.id,
-        items: [{ id: line.id, quantity: 1 }], no_notification: true,
+        items: [{ id: line.id, quantity: units }], no_notification: true,
       } })
       order = await readOrder(container, orderId)
       active = (order.fulfillments ?? []).filter(f => !f.canceled_at)
     }
     const fulfillment = active[0]
     if (!fulfillment || fulfillment.items?.length !== 1 ||
-        fulfillment.items[0].line_item_id !== line.id || Number(fulfillment.items[0].quantity) !== 1) {
+        fulfillment.items[0].line_item_id !== line.id || Number(fulfillment.items[0].quantity) !== units) {
       refuse("interfacer_fulfillment_reconciliation_required")
     }
     // Pickup has no carrier shipment; 2.10.3 supports delivery directly after packing.
@@ -116,17 +127,18 @@ export async function deliverOrder(container: MedusaContainer, orderId: string, 
     }
     order = await readOrder(container, orderId)
     const delivered = order.fulfillments?.find(f => f.id === fulfillment.id && !f.canceled_at && f.delivered_at)
-    if (!delivered || Number(order.items?.[0].detail?.delivered_quantity) !== 1) {
+    // Delivered never exceeds (nor falls short of) what was purchased.
+    if (!delivered || Number(order.items?.[0].detail?.delivered_quantity) !== units) {
       refuse("interfacer_delivery_required")
     }
     const [previous] = await integration.listReaReceipts({ order_id: orderId })
     const has_point_in_time = new Date(delivered.delivered_at!)
-    // Live listing: one unit of the seller's REAL Zenflows resource moves to the
+    // Live listing: the k units of the seller's REAL Zenflows resource move to the
     // buyer (no stand-in raise). Fixture listing: a per-listing stand-in.
     const live = binding.policy_version === LIVE_POLICY
     if (live && identity.zenflows_person_id === binding.seller_agent_id) refuse("self_purchase_forbidden")
     const milestone: MilestoneInput = {
-      action: "transfer", quantity: Number(line.quantity), has_point_in_time,
+      action: "transfer", quantity: units, has_point_in_time,
       note: `interfacer-marketplace transfer order=${orderId}`,
       resource_name: `Interfacer listing ${binding.catalog_resource_id}`,
       resource_tracking_id: binding.catalog_resource_id,
@@ -141,7 +153,7 @@ export async function deliverOrder(container: MedusaContainer, orderId: string, 
     const { receipt, sync } = await enqueueMilestone(integration, {
       action: "transfer", provider_id: binding.seller_agent_id, receiver_id: identity.person_id,
       resource_id: binding.catalog_resource_id, dpp_id: binding.source_dpp_id,
-      order_id: orderId, quantity: Number(line.quantity), has_point_in_time,
+      order_id: orderId, quantity: units, has_point_in_time,
     }, milestone)
     // Re-read after commit: the in-transaction DTO lacks DB-committed fields, and
     // retries/listings must see byte-identical receipts.
