@@ -1,4 +1,5 @@
-// Guarded local merchant seed: exactly one unit, local collection (no carrier).
+// Guarded local merchant seed: local collection (no carrier). A new listing
+// starts with one unit on sale; listing-stock.ts sets how many after that.
 // Live mode: Zenflows-registered keys only; standalone: fixture keyring.
 import { verifyCommerceOperation } from "./zenflows-person"
 import type { MedusaContainer, IInventoryService } from "@medusajs/framework/types"
@@ -9,6 +10,7 @@ import { seedCommerce } from "./commerce-context"
 import { ensureRegionPaymentProvider } from "./settlement"
 import { requireCommerceMode } from "./deployment"
 import { INTERFACER_MODULE } from "./index"
+import { listingSku, STOCK_LOCK } from "./listing-stock"
 import type InterfacerService from "./service"
 
 export async function setupCheckout(container: MedusaContainer, listingId: string, auth?: unknown) {
@@ -18,11 +20,11 @@ export async function setupCheckout(container: MedusaContainer, listingId: strin
   if (!binding) throw new MedusaError(MedusaError.Types.NOT_FOUND, "listing_not_found")
   await verifyCommerceOperation(auth, "commerce.listing.checkout.setup", { listing_id: listingId }, binding.seller_agent_id)
   const context = await seedCommerce(container)
-  return integration.withProjectionLock("interfacer-checkout-setup-v1", async () => {
+  return integration.withProjectionLock(STOCK_LOCK, async () => {
     const inventory = container.resolve<IInventoryService>(Modules.INVENTORY)
     const query = container.resolve(ContainerRegistrationKeys.QUERY)
     const payment_provider_id = await ensureRegionPaymentProvider(container, context.region_id)
-    const sku = "interfacer-" + binding.id
+    const sku = listingSku(binding.id)
     let [item] = await inventory.listInventoryItems({ sku })
     if (!item) {
       const { result } = await createInventoryItemsWorkflow(container).run({ input: { items: [{
@@ -33,7 +35,8 @@ export async function setupCheckout(container: MedusaContainer, listingId: strin
     const [level] = await inventory.listInventoryLevels({
       inventory_item_id: item.id, location_id: context.stock_location_id,
     })
-    // NEVER replenish on retry: sold/reserved stock stays sold/reserved.
+    // NEVER replenish on retry: sold/reserved stock stays sold/reserved. Only the
+    // seller's signed stock operation (listing-stock.ts) changes the quantity.
     if (!level) await createInventoryLevelsWorkflow(container).run({ input: { inventory_levels: [{
       inventory_item_id: item.id, location_id: context.stock_location_id, stocked_quantity: 1,
     }] } })

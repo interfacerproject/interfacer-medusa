@@ -133,7 +133,7 @@ npm run test:all
 ```
 
 Runs **sequentially, fail-fast**: `npm test`, `test:http`, `test:p1`, `test:p2`,
-`test:p3`, `test:p4`, `test:p5`, `test:p6a`, `test:p6b`. Every earlier harness
+`test:stock`, `test:p3`, `test:p4`, `test:p5`, `test:p6a`, `test:p6b`. Every earlier harness
 still typechecks/migrates and cleans up its own server sessions and selected DB
 between suites. The final P6b harness boots the **same `npm run dev:up`**, waits
 for fixture readiness, curls `/dev/store` (200), checks assets/CSP/guards, and
@@ -2005,6 +2005,7 @@ An `actingPersonId` body claim alone never authorizes anything.
 | POST /dev/interfacer/listings | `commerce.listing.create` | `{resource,dpp}`; resource controller |
 | POST /dev/interfacer/listings/:id/publish | `commerce.listing.publish` | `{listing_id,priceEUR}`; persisted seller |
 | POST /dev/interfacer/listings/:id/checkout | `commerce.listing.checkout.setup` | `{listing_id}`; persisted seller |
+| POST /dev/interfacer/listings/:id/stock | `commerce.listing.stock` | `{listing_id,available}`; persisted seller |
 | POST /store/carts/:id/complete | `commerce.order.authorize` | `{cart_id,currency_code,purchase,items}`; bound buyer, plus customer session/Bearer |
 | POST /dev/interfacer/orders/:id/deliver | `commerce.order.deliver` | `{order_id}`; order's persisted seller |
 | POST /dev/interfacer/build-orders | `commerce.order.build.purchase` | `{cart_id,quote_id}`; bound buyer, plus customer session/Bearer |
@@ -2249,3 +2250,41 @@ DATABASE_URL=postgres://medusa:medusa_local@127.0.0.1:55432/interfacer_medusa_fr
 Use a new DB name each time; the test never drops data. During implementation, `interfacer_medusa_acceptance` was used for the recorded cold-DB test. Normal commands use `interfacer_medusa`.
 
 See `docs/phase0-findings.md` for exact source/API evidence and `docs/phase0-STATUS.md` for handoff status.
+
+## Stock: units on sale
+
+A stock listing sells any whole number of units. Checkout setup creates the
+listing's inventory level with **one** unit on sale and never restocks on retry;
+after that only the seller's signed `commerce.listing.stock` sets it:
+
+```text
+POST /market/listings/:id/stock   {"available": N}     (alias /dev/interfacer/…)
+```
+
+`N` (0..10000) is the number of units on sale **now**: Medusa sets
+`stocked = reserved + N`, so restocking and withdrawing unsold units are the
+same operation, a retry sets the same number again, and units buyers paid for
+are never touched. A live listing is bounded by the seller's Zenflows resource,
+re-read on every change: `reserved + N ≤ min(onhand, accounting) − units handed
+over whose Zenflows transfer is still pending`; otherwise `409
+stock_exceeds_onhand: at most M can be on sale`. The seller console
+(`/market/store/seller`) returns each listing's `stock` (`stocked`, `reserved`,
+`available`) and each stock order's `quantity`.
+
+A buyer's cart holds one line of `k` units per listing (Medusa's managed
+inventory refuses more than available, also between concurrent checkouts).
+Delivery hands over all `k` units in one fulfillment and records one Zenflows
+transfer of `k`. Before anything is captured or handed over it re-reads the
+seller's on-hand quantity: Zenflows itself does not stop a transfer from
+overdrawing a resource, so `listing_resource_unavailable` is refused here.
+
+```bash
+npm run test:stock
+```
+
+Checks: setup before stock; whole numbers only; unsigned and non-seller
+signatures refused; available 3 (retry unchanged, Store API shows 3, setup
+retry keeps 3); a 4-unit line refused; two concurrent 2-unit checkouts give one
+order and one inventory refusal; withdraw to 0 keeps 2 reserved; restock to 4;
+two lines of one listing refused; delivery of 2 (one fulfillment,
+`delivered_quantity` 2, receipt `quantity` 2, stock 6|2 → 4|0).
