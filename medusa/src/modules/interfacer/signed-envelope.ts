@@ -1,11 +1,14 @@
-import { verify } from "node:crypto"
+import { verify, type KeyObject } from "node:crypto"
 import { MedusaError } from "@medusajs/framework/utils"
 import { canonicalOperation } from "./envelope-canonical"
 import { resolveLocalPersonPublicKey } from "./local-person-key-resolver"
+import { commerceAudience } from "./deployment"
 
 export interface Resource { id: string; name: string; primaryAccountable: { id: string } }
 export interface SignedOperation {
-  envelope: { op: string; params: unknown; person_id: string; nonce: string; issued_at: string }
+  // aud: the instance this operation is for. Required exactly when this Medusa
+  // has an audience (pilot); absent otherwise, so envelopes never cross over.
+  envelope: { op: string; params: unknown; person_id: string; nonce: string; issued_at: string; aud?: string }
   signature: string // exactly 64 Ed25519 signature bytes in canonical base64
 }
 export const AUTH_HEADER = "x-interfacer-auth"
@@ -19,13 +22,14 @@ export function authFromHeader(value: unknown): unknown {
   if (typeof value !== "string" || value.length > 100_000 || !/^[A-Za-z0-9_-]+$/.test(value)) return undefined
   try { return JSON.parse(Buffer.from(value, "base64url").toString("utf8")) } catch { return undefined }
 }
-export function verifySignedOperation(auth: unknown, op: string, params: unknown, controller: string): string {
+export function verifySignedOperation(auth: unknown, op: string, params: unknown, controller: string, registeredKey?: KeyObject): string {
   try {
     const a = auth as SignedOperation
     if (!a || Object.keys(a).sort().join(",") !== "envelope,signature") signatureDenied()
     const e = a.envelope
-    if (!e || Object.keys(e).sort().join(",") !== "issued_at,nonce,op,params,person_id" ||
-        e.op !== op || typeof e.person_id !== "string" || e.person_id !== controller ||
+    const audience = commerceAudience()
+    if (!e || Object.keys(e).sort().join(",") !== (audience ? "aud," : "") + "issued_at,nonce,op,params,person_id" ||
+        (audience && e.aud !== audience) || e.op !== op || typeof e.person_id !== "string" || e.person_id !== controller ||
         typeof e.nonce !== "string" || !/^[0-9a-f]{32}$/.test(e.nonce) ||
         typeof e.issued_at !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(e.issued_at) ||
         !Number.isFinite(Date.parse(e.issued_at)) ||
@@ -33,7 +37,7 @@ export function verifySignedOperation(auth: unknown, op: string, params: unknown
         canonicalOperation(e.params) !== canonicalOperation(params) ||
         typeof a.signature !== "string" || !/^[A-Za-z0-9+/]{86}==$/.test(a.signature)) signatureDenied()
     const signature = Buffer.from(a.signature, "base64")
-    const key = resolveLocalPersonPublicKey(e.person_id)
+    const key = registeredKey ?? resolveLocalPersonPublicKey(e.person_id)
     if (!key || signature.length !== 64 || signature.toString("base64") !== a.signature ||
         !verify(null, Buffer.from(canonicalOperation(e), "utf8"), key, signature)) signatureDenied()
     return e.person_id

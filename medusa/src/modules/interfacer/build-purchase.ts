@@ -1,11 +1,13 @@
-import { verifySignedOperation } from "./signed-envelope"
+import { verifyCommerceOperation } from "./zenflows-person"
 import type { ICartModuleService, MedusaContainer } from "@medusajs/framework/types"
 import { ContainerRegistrationKeys, MedusaError, Modules, ProductStatus } from "@medusajs/framework/utils"
-import { addToCartWorkflow, createProductsWorkflow, updateRegionsWorkflow } from "@medusajs/medusa/core-flows"
+import { addToCartWorkflow, createProductsWorkflow } from "@medusajs/medusa/core-flows"
 import { INTERFACER_MODULE } from "./index"
 import type InterfacerService from "./service"
-import { requireLocalCommerce, seedCommerce } from "./commerce-context"
+import { seedCommerce } from "./commerce-context"
+import { requireCommerceMode } from "./deployment"
 import { formBuildQuote, termsHash } from "./matching"
+import { ensureRegionPaymentProvider } from "./settlement"
 
 export function buildRefuse(reason: string): never {
   throw new MedusaError(MedusaError.Types.NOT_ALLOWED, reason)
@@ -67,7 +69,7 @@ async function offerFor(container: MedusaContainer, quoteId: string) {
 }
 
 export async function acceptBuild(container: MedusaContainer, cartId: string, quoteId: string, customerId: string, auth?: unknown) {
-  requireLocalCommerce()
+  requireCommerceMode()
   const integration = container.resolve<InterfacerService>(INTERFACER_MODULE)
   return integration.withProjectionLock("interfacer-build-accept:" + cartId, async () => {
     const carts = container.resolve<ICartModuleService>(Modules.CART)
@@ -75,23 +77,17 @@ export async function acceptBuild(container: MedusaContainer, cartId: string, qu
     if (cart.customer_id !== customerId) buildRefuse("interfacer_cart_customer_mismatch")
     const [identity] = await integration.listIdentityLinks({ customer_id: customerId })
     if (!identity) buildRefuse("interfacer_bound_customer_required")
-    verifySignedOperation(auth, "commerce.order.build.purchase", { cart_id: cartId, quote_id: quoteId }, identity.person_id)
+    await verifyCommerceOperation(auth, "commerce.order.build.purchase", { cart_id: cartId, quote_id: quoteId }, identity.person_id)
     const [previous] = await integration.listBuildAcceptances({ cart_id: cartId })
     if (previous && (previous.quote_id !== quoteId || previous.customer_id !== customerId))
       buildRefuse("build_quote_swap_forbidden")
     if (cart.completed_at) buildRefuse("build_cart_already_completed")
     if (!previous && cart.items?.length) buildRefuse("build_empty_cart_required")
     const { offer, quote, context } = await offerFor(container, quoteId)
+    if (quote.provider_person_id === identity.person_id) buildRefuse("self_purchase_forbidden")
     if (cart.currency_code !== "eur" || cart.region_id !== context.region_id ||
         cart.sales_channel_id !== context.sales_channel_id) buildRefuse("build_commerce_context_required")
-    const query = container.resolve(ContainerRegistrationKeys.QUERY)
-    const { data: [region] } = await query.graph({
-      entity: "region", fields: ["id", "payment_providers.id"], filters: { id: context.region_id },
-    })
-    if (!region.payment_providers?.some((p: { id: string }) => p.id === "pp_system_default")) {
-      await updateRegionsWorkflow(container).run({ input: { selector: { id: context.region_id },
-        update: { payment_providers: [...region.payment_providers.map((p: { id: string }) => p.id), "pp_system_default"] } } })
-    }
+    await ensureRegionPaymentProvider(container, context.region_id)
     const acceptance = previous ?? await integration.createBuildAcceptances({
       cart_id: cartId, customer_id: customerId, quote_id: quoteId,
     })

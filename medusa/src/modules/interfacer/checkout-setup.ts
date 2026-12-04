@@ -1,33 +1,30 @@
-// Guarded local merchant seed: exactly one unit, local collection (no carrier).
-import { verifySignedOperation } from "./signed-envelope"
+// Guarded local merchant seed: local collection (no carrier). A new listing
+// starts with one unit on sale; listing-stock.ts sets how many after that.
+// Live mode: Zenflows-registered keys only; standalone: fixture keyring.
+import { verifyCommerceOperation } from "./zenflows-person"
 import type { MedusaContainer, IInventoryService } from "@medusajs/framework/types"
 import { ContainerRegistrationKeys, MedusaError, Modules } from "@medusajs/framework/utils"
 import { createInventoryItemsWorkflow, createInventoryLevelsWorkflow, updateProductVariantsWorkflow,
-  updateRegionsWorkflow } from "@medusajs/medusa/core-flows"
-import { requireLocalCommerce, seedCommerce } from "./commerce-context"
+} from "@medusajs/medusa/core-flows"
+import { seedCommerce } from "./commerce-context"
+import { ensureRegionPaymentProvider } from "./settlement"
+import { requireCommerceMode } from "./deployment"
 import { INTERFACER_MODULE } from "./index"
+import { listingSku, sellableOnhand, STOCK_LOCK } from "./listing-stock"
 import type InterfacerService from "./service"
 
 export async function setupCheckout(container: MedusaContainer, listingId: string, auth?: unknown) {
-  requireLocalCommerce()
+  requireCommerceMode()
   const integration = container.resolve<InterfacerService>(INTERFACER_MODULE)
   const [binding] = await integration.listListingBindings({ id: listingId })
   if (!binding) throw new MedusaError(MedusaError.Types.NOT_FOUND, "listing_not_found")
-  verifySignedOperation(auth, "commerce.listing.checkout.setup", { listing_id: listingId }, binding.seller_agent_id)
+  await verifyCommerceOperation(auth, "commerce.listing.checkout.setup", { listing_id: listingId }, binding.seller_agent_id)
   const context = await seedCommerce(container)
-  return integration.withProjectionLock("interfacer-checkout-setup-v1", async () => {
+  return integration.withProjectionLock(STOCK_LOCK, async () => {
     const inventory = container.resolve<IInventoryService>(Modules.INVENTORY)
     const query = container.resolve(ContainerRegistrationKeys.QUERY)
-    const { data: [region] } = await query.graph({
-      entity: "region", fields: ["id", "payment_providers.id"], filters: { id: context.region_id },
-    })
-    if (!region.payment_providers?.some((p: { id: string }) => p.id === "pp_system_default")) {
-      await updateRegionsWorkflow(container).run({ input: {
-        selector: { id: context.region_id },
-        update: { payment_providers: [...(region.payment_providers ?? []).map((p: { id: string }) => p.id), "pp_system_default"] },
-      } })
-    }
-    const sku = "interfacer-" + binding.id
+    const payment_provider_id = await ensureRegionPaymentProvider(container, context.region_id)
+    const sku = listingSku(binding.id)
     let [item] = await inventory.listInventoryItems({ sku })
     if (!item) {
       const { result } = await createInventoryItemsWorkflow(container).run({ input: { items: [{
@@ -38,10 +35,17 @@ export async function setupCheckout(container: MedusaContainer, listingId: strin
     const [level] = await inventory.listInventoryLevels({
       inventory_item_id: item.id, location_id: context.stock_location_id,
     })
-    // NEVER replenish on retry: sold/reserved stock stays sold/reserved.
-    if (!level) await createInventoryLevelsWorkflow(container).run({ input: { inventory_levels: [{
-      inventory_item_id: item.id, location_id: context.stock_location_id, stocked_quantity: 1,
-    }] } })
+    // NEVER replenish on retry: sold/reserved stock stays sold/reserved. Only the
+    // seller's signed stock operation (listing-stock.ts) changes the quantity.
+    if (!level) {
+      // The first unit on sale must be one the seller holds (live listing).
+      const sellable = await sellableOnhand(container, binding)
+      if (sellable !== null && sellable < 1)
+        throw new MedusaError(MedusaError.Types.NOT_ALLOWED, "stock_exceeds_onhand: at most 0 can be on sale")
+      await createInventoryLevelsWorkflow(container).run({ input: { inventory_levels: [{
+        inventory_item_id: item.id, location_id: context.stock_location_id, stocked_quantity: 1,
+      }] } })
+    }
     const { data: links } = await query.graph({
       entity: "product_variant_inventory_item", fields: ["variant_id", "inventory_item_id", "required_quantity"],
       filters: { variant_id: binding.medusa_variant_id },
@@ -57,6 +61,6 @@ export async function setupCheckout(container: MedusaContainer, listingId: strin
     await updateProductVariantsWorkflow(container).run({ input: { product_variants: [{
       id: binding.medusa_variant_id, manage_inventory: true, allow_backorder: false,
     }] } })
-    return { ...context, inventory_item_id: item.id, payment_provider_id: "pp_system_default" }
+    return { ...context, inventory_item_id: item.id, payment_provider_id }
   })
 }

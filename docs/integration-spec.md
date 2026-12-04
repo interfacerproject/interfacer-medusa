@@ -520,7 +520,10 @@ For stock sales:
 - One listing maps a catalog resource to a Medusa product.
 - Each variant represents a specific saleable configuration.
 - Each variant has an explicit physical stock mapping or allocation.
-- Start with one product, one variant, one physical resource, quantity one.
+- Start with one product, one variant, one physical resource. The seller sets
+  how many units are on sale (signed `commerce.listing.stock`), bounded by the
+  resource's Zenflows on-hand quantity less reserved units; a buyer buys k units
+  in one line and the delivery transfers k (see TESTING.md, "Stock: units on sale").
 
 For builds:
 
@@ -677,6 +680,22 @@ Separate:
 - a supplier’s willingness to accept the job.
 
 A capability match alone is not an accepted order.
+
+### 6.3.1 Build listings (implemented 2026-11-09)
+
+Live matching does not offer every registered service for every design. The
+owner of a registered fabrication service **lists** the registered designs it
+builds, with its own setup fee, per-piece price and lead time
+(`POST /dev/interfacer/catalog/build-listings`, signed `catalog.build.list`,
+immutable revisions per service × design; `active: false` pauses it). A listing
+counts only while its signer still owns the live service.
+
+Matching then quotes ONLY services with an active listing for the design, at the
+listed price (carried in the quote snapshot, so quote integrity holds), still
+rechecking compatibility: a listed service that no longer fits is rejected with
+the reason. Listing requires a fit at signing time. Matches carry the lead time.
+A request/confirm/counter-offer flow is deliberately deferred (GUI Beads
+`interfacer-gui-pvo`).
 
 ### 6.4 Matching algorithm
 
@@ -873,6 +892,12 @@ Requirements:
 - Use the existing Zenroom signing implementation; do not substitute an incompatible generic Ed25519 format.
 
 Extend PDP transport validation for commerce actions to check that the signed envelope agrees with the requested action and resource binding. The current signature re-verification alone does not establish that correspondence.
+
+**Pilot status (2026-11-10):** the commerce envelope keeps its current shape
+(`op`, `params`, `person_id`, `nonce`, `issued_at`) and gains `aud`, required
+exactly when the instance has an audience (pilot) and absent locally. A pilot
+records each verified `(person, nonce)` once in Postgres and refuses replays.
+See `docs/deploy-pilot.md`.
 
 ### 7.4 Fail-closed behavior
 
