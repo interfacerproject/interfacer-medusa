@@ -67,10 +67,29 @@ function medusaStore(integration: InterfacerService): SyncStore {
   }
 }
 
+// A live listing's handover moves the seller's REAL Zenflows resource: it must
+// be recordable there (agents, unit, registry configured) or it does not
+// happen. Called before anything is captured or handed over; a fixture
+// milestone (no source resource) may still stay a local-only receipt.
+export function assertMilestoneMappable(input: MilestoneInput, cfg: ZenflowsConfig | null) {
+  if (!input.source_resource_id) return
+  try { syncPayloadFor(input, requireConfig(cfg)) }
+  catch (e) {
+    if (e instanceof MedusaError) throw e
+    throw new MedusaError(MedusaError.Types.NOT_ALLOWED, "zenflows_mapping_required: " + (e as Error).message)
+  }
+}
+function requireConfig(cfg: ZenflowsConfig | null): ZenflowsConfig {
+  if (!cfg) throw new Error("zenflows_registry_not_configured")
+  return cfg
+}
+
 // Creates the receipt and, when Zenflows is configured, its pending sync row in
-// one transaction. An unmappable milestone (e.g. the anonymous fixture buyer
-// without a configured receiver) stays a local-only receipt, as before.
+// one transaction. An unmappable FIXTURE milestone (e.g. the anonymous fixture
+// buyer without a configured receiver) stays a local-only receipt, as before;
+// an unmappable live one is refused, never silently kept off the ledger.
 export function newSyncRow(orderId: string, input: MilestoneInput, cfg: ZenflowsConfig | null) {
+  assertMilestoneMappable(input, cfg)
   if (!cfg) return null
   let payload: MilestonePayload
   try { payload = syncPayloadFor(input, cfg) }

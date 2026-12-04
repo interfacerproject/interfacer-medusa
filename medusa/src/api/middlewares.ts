@@ -6,6 +6,7 @@ import { Modules } from "@medusajs/framework/utils"
 import { allowLocalRequest } from "./dev/interfacer/local-guard"
 import { allowStorefront } from "../storefront/dev"
 import { checkoutEvidence, refuse } from "../modules/interfacer/checkout-guard"
+import { requireOnhandForCheckout } from "../modules/interfacer/listing-stock"
 import { allowMarketRequest, allowMarketStorefront, pilotProxyOnly } from "./market-guard"
 import { checkoutSettlement, evidenceSeller, verifyStripePayment } from "../modules/interfacer/settlement"
 import { STRIPE_PROVIDER_ID } from "../modules/interfacer/payments"
@@ -19,6 +20,10 @@ async function prepareCheckout(req: MedusaRequest, _res: MedusaResponse, next: M
     const evidence = await checkoutEvidence(req.scope, cart)
     if (evidence) {
       if ((req as AuthenticatedMedusaRequest).auth_context?.actor_id !== evidence.customerId) refuse("interfacer_cart_customer_mismatch")
+      // The seller may have used or moved the units since the buyer's pre-payment
+      // check: re-read Zenflows before the order exists.
+      if (evidence.kind === "stock" && !cart.completed_at)
+        await requireOnhandForCheckout(req.scope, evidence.lines.map(l => ({ binding: l.binding, quantity: l.item.quantity })))
       const auth = authFromHeader(req.headers[AUTH_HEADER])
       await verifyCommerceOperation(auth, "commerce.order.authorize", checkoutOperationParams(cart, evidence.purchase), evidence.purchase.buyer_person_id)
       // Real payments: the seller must be able to receive the money, under the
