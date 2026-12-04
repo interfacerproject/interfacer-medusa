@@ -11,7 +11,9 @@ import { isUnitCount } from "./checkout-guard"
 import { INTERFACER_MODULE } from "./index"
 import type InterfacerService from "./service"
 import { assertMilestoneAllowed } from "./settlement"
-import { enqueueMilestone, resumeMilestone, runZenflowsSyncSafely, withSync, type MilestoneInput } from "./zenflows-outbox"
+import { assertMilestoneMappable, enqueueMilestone, resumeMilestone, runZenflowsSyncSafely, withSync, type MilestoneInput } from "./zenflows-outbox"
+import { zenflowsConfig } from "./zenflows-event"
+import { readResource } from "./zenflows-registry"
 
 function refuse(reason: string): never {
   throw new MedusaError(MedusaError.Types.NOT_ALLOWED, reason)
@@ -93,7 +95,26 @@ export async function deliverOrder(container: MedusaContainer, orderId: string, 
     if (line.requires_shipping) refuse("interfacer_local_collection_only")
     const [previousReceipt] = await integration.listReaReceipts({ order_id: orderId })
     const units = Number(line.quantity)
+    // Live listing: the k units of the seller's REAL Zenflows resource move to the
+    // buyer (no stand-in raise). Fixture listing: a per-listing stand-in.
+    const live = binding.policy_version === LIVE_POLICY
+    if (live && identity.zenflows_person_id === binding.seller_agent_id) refuse("self_purchase_forbidden")
+    // Listings bound before the unit was stored on the binding take it from the
+    // resource itself (the same unit its quantities are counted in).
+    const unit = live ? binding.zenflows_unit_id ?? (await readResource(binding.catalog_resource_id))?.unit : undefined
+    const milestoneAt = (has_point_in_time: Date): MilestoneInput => ({
+      action: "transfer", quantity: units, has_point_in_time,
+      note: `interfacer-marketplace transfer order=${orderId}`,
+      resource_name: `Interfacer listing ${binding.catalog_resource_id}`,
+      resource_tracking_id: binding.catalog_resource_id,
+      receiver: identity.zenflows_person_id ?? undefined,
+      ...(live ? { provider: binding.seller_agent_id, unit: unit ?? undefined,
+        source_resource_id: binding.catalog_resource_id } : {}),
+    })
     if (!previousReceipt) {
+      // A live handover that Zenflows cannot record (no buyer Person, no unit,
+      // no registry) is refused here, before the buyer's money is captured.
+      assertMilestoneMappable(milestoneAt(new Date()), zenflowsConfig())
       // Zenflows does not stop a transfer from overdrawing the seller's resource:
       // the units must still be on hand (used or moved outside the marketplace?)
       // before anything is captured or handed over.
@@ -133,19 +154,7 @@ export async function deliverOrder(container: MedusaContainer, orderId: string, 
     }
     const [previous] = await integration.listReaReceipts({ order_id: orderId })
     const has_point_in_time = new Date(delivered.delivered_at!)
-    // Live listing: the k units of the seller's REAL Zenflows resource move to the
-    // buyer (no stand-in raise). Fixture listing: a per-listing stand-in.
-    const live = binding.policy_version === LIVE_POLICY
-    if (live && identity.zenflows_person_id === binding.seller_agent_id) refuse("self_purchase_forbidden")
-    const milestone: MilestoneInput = {
-      action: "transfer", quantity: units, has_point_in_time,
-      note: `interfacer-marketplace transfer order=${orderId}`,
-      resource_name: `Interfacer listing ${binding.catalog_resource_id}`,
-      resource_tracking_id: binding.catalog_resource_id,
-      receiver: identity.zenflows_person_id ?? undefined,
-      ...(live ? { provider: binding.seller_agent_id, unit: binding.zenflows_unit_id ?? undefined,
-        source_resource_id: binding.catalog_resource_id } : {}),
-    }
+    const milestone = milestoneAt(has_point_in_time)
     if (previous) return { created: false, ...await resumeMilestone(integration, previous, milestone) }
     // Durable outbox: receipt + pending Zenflows sync commit first, then the
     // live write runs (inline here, else the scheduled job). A failed or lost

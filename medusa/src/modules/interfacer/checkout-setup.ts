@@ -10,7 +10,7 @@ import { seedCommerce } from "./commerce-context"
 import { ensureRegionPaymentProvider } from "./settlement"
 import { requireCommerceMode } from "./deployment"
 import { INTERFACER_MODULE } from "./index"
-import { listingSku, STOCK_LOCK } from "./listing-stock"
+import { listingSku, sellableOnhand, STOCK_LOCK } from "./listing-stock"
 import type InterfacerService from "./service"
 
 export async function setupCheckout(container: MedusaContainer, listingId: string, auth?: unknown) {
@@ -37,9 +37,15 @@ export async function setupCheckout(container: MedusaContainer, listingId: strin
     })
     // NEVER replenish on retry: sold/reserved stock stays sold/reserved. Only the
     // seller's signed stock operation (listing-stock.ts) changes the quantity.
-    if (!level) await createInventoryLevelsWorkflow(container).run({ input: { inventory_levels: [{
-      inventory_item_id: item.id, location_id: context.stock_location_id, stocked_quantity: 1,
-    }] } })
+    if (!level) {
+      // The first unit on sale must be one the seller holds (live listing).
+      const sellable = await sellableOnhand(container, binding)
+      if (sellable !== null && sellable < 1)
+        throw new MedusaError(MedusaError.Types.NOT_ALLOWED, "stock_exceeds_onhand: at most 0 can be on sale")
+      await createInventoryLevelsWorkflow(container).run({ input: { inventory_levels: [{
+        inventory_item_id: item.id, location_id: context.stock_location_id, stocked_quantity: 1,
+      }] } })
+    }
     const { data: links } = await query.graph({
       entity: "product_variant_inventory_item", fields: ["variant_id", "inventory_item_id", "required_quantity"],
       filters: { variant_id: binding.medusa_variant_id },

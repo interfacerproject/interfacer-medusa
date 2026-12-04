@@ -77,6 +77,51 @@ export async function sellableOnhand(container: MedusaContainer, binding: Bindin
   return Math.max(0, Math.floor(Math.min(resource.onhand, resource.accounting) - pending))
 }
 
+// How many more units a buyer may take: what the seller still holds in
+// Zenflows minus what Medusa has already promised (reserved = paid, not yet
+// delivered, still on hand). null = no ledger bound (fixture listing).
+export function onhandAllowance(sellable: number | null, reserved: number): number | null {
+  if (sellable === null) return null
+  return Math.max(0, sellable - reserved)
+}
+
+// What stays on sale when the seller holds fewer units than Medusa offers:
+// never more than reserved + allowance, never raised, reserved untouched.
+export function clampedStock(stocked: number, reserved: number, allowance: number): number {
+  return Math.min(stocked, reserved + allowance)
+}
+
+// Checkout of a LIVE stock listing: the seller must still hold the units in
+// Zenflows (they may have used or moved them outside the marketplace since
+// listing). Refuses before payment and again at completion, and takes the
+// units the seller no longer holds off sale so the next buyer sees the truth.
+export async function requireOnhandForCheckout(container: MedusaContainer,
+  lines: { binding: Binding; quantity: unknown }[]) {
+  for (const { binding, quantity } of lines) {
+    const sellable = await sellableOnhand(container, binding)
+    if (sellable === null) continue
+    const current = await readListingLevel(container, binding.id)
+    const allowance = onhandAllowance(sellable, current?.stock.reserved ?? 0)!
+    if (Number(quantity) <= allowance) continue
+    if (current) await lowerToOnhand(container, binding.id, allowance)
+    refuse(`stock_exceeds_onhand: at most ${allowance} available`)
+  }
+}
+
+async function lowerToOnhand(container: MedusaContainer, listingId: string, allowance: number) {
+  const integration = container.resolve<InterfacerService>(INTERFACER_MODULE)
+  const { stock_location_id } = await seedCommerce(container)
+  await integration.withProjectionLock(STOCK_LOCK, async () => {
+    const level = await readListingLevel(container, listingId, stock_location_id)
+    if (!level) return
+    const stocked = clampedStock(level.stock.stocked, level.stock.reserved, allowance)
+    if (stocked === level.stock.stocked) return
+    await updateInventoryLevelsWorkflow(container).run({ input: { updates: [{
+      inventory_item_id: level.item.id, location_id: stock_location_id, stocked_quantity: stocked,
+    }] } })
+  })
+}
+
 // Stock of many listings at once (seller console): listing id -> stock, for
 // listings whose checkout setup created their inventory level.
 export async function readListingsStock(container: MedusaContainer, listingIds: string[]) {

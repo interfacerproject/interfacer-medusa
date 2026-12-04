@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { zenflowsConfig, zenflowsTransport, type ZenflowsConfig } from "../modules/interfacer/zenflows-event"
-import { assertSameSyncPayload, newSyncRow, syncPayloadFor, type MilestoneInput } from "../modules/interfacer/zenflows-outbox"
+import { assertMilestoneMappable, assertSameSyncPayload, newSyncRow, syncPayloadFor, type MilestoneInput } from "../modules/interfacer/zenflows-outbox"
 import { milestonePayloadHash, ZenflowsRejected } from "../modules/interfacer/zenflows-sync"
 
 const cfg: ZenflowsConfig = { url: "http://zenflows.test/api", provider: "seller", receiver: "legacy-demo-buyer", unit: "one" }
@@ -45,6 +45,29 @@ test("payload: invalid quantities and missing agents never form a sync row; stan
   const row = newSyncRow("order-one", input, cfg)!
   assert.equal(row.payload_hash, milestonePayloadHash(row.payload))
   assert.match(row.marker, /^ifzs-[0-9a-f]{32}$/)
+})
+
+test("live handover (#970): unmappable is refused before capture, never a local-only receipt", () => {
+  // The registry has no fixture fallbacks in a pilot: the binding and the buyer supply everything.
+  const pilot: ZenflowsConfig = { url: cfg.url }
+  const live: MilestoneInput = { ...input, action: "transfer", provider: "seller-person", receiver: "buyer-person",
+    unit: "unit-one", source_resource_id: "R" }
+  assert.doesNotThrow(() => assertMilestoneMappable(live, pilot))
+  assert.ok(newSyncRow("order-live", live, pilot))
+  for (const [broken, reason] of [
+    [{ ...live, unit: undefined }, /zenflows_mapping_required: zenflows_unit_required/],
+    [{ ...live, receiver: undefined }, /zenflows_mapping_required: zenflows_agents_required/],
+    [{ ...live, receiver: "seller-person" }, /zenflows_mapping_required: zenflows_self_transfer_forbidden/],
+  ] as const) {
+    assert.throws(() => assertMilestoneMappable(broken, pilot), reason)
+    assert.throws(() => newSyncRow("order-live", broken, pilot), reason)
+  }
+  // A live listing with no registry configured cannot be handed over either.
+  assert.throws(() => assertMilestoneMappable(live, null), /zenflows_mapping_required: zenflows_registry_not_configured/)
+  assert.throws(() => newSyncRow("order-live", live, null), /zenflows_mapping_required/)
+  // Fixture milestones (no source resource) keep the local-only fallback.
+  assert.doesNotThrow(() => assertMilestoneMappable({ ...input, receiver: undefined }, { ...cfg, receiver: undefined }))
+  assert.equal(newSyncRow("order-one", { ...input, receiver: undefined }, { ...cfg, receiver: undefined }), null)
 })
 
 test("same idempotency key, changed payload: refused as a conflict", () => {

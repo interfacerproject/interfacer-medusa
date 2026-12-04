@@ -14,6 +14,7 @@ import { LIVE_POLICY } from "../modules/interfacer/live-listing"
 import { commerceAudience, pilotMode } from "../modules/interfacer/deployment"
 import { commerceContext } from "../modules/interfacer/commerce-context"
 import { checkoutSettlement, evidenceSeller } from "../modules/interfacer/settlement"
+import { requireOnhandForCheckout } from "../modules/interfacer/listing-stock"
 import { paymentSettings } from "../modules/interfacer/payments"
 
 export const DEMO_FILE = resolve(__dirname, "../../../.tmp/storefront-demo.json")
@@ -143,7 +144,10 @@ export async function demoSigningOperation(req: MedusaRequest, scene: Demo) {
     if (evidence.kind === "stock" && cart.items?.some(i => scene.products.some(p => p.variant_id === i.variant_id &&
         p.seller_person_id === scene.buyer_person_id))) refuse("self_purchase_forbidden")
     // Also the GUI's pre-payment check: refuses before the buyer authorizes a
-    // card payment for a seller who cannot be paid.
+    // card payment for a seller who cannot be paid, or for units the seller
+    // no longer holds.
+    if (evidence.kind === "stock")
+      await requireOnhandForCheckout(req.scope, evidence.lines.map(l => ({ binding: l.binding, quantity: l.item.quantity })))
     await checkoutSettlement(req.scope, evidenceSeller(evidence as any))
     return { op: "commerce.order.authorize", params: checkoutOperationParams(cart, evidence.purchase), person: scene.buyer_person_id }
   }
