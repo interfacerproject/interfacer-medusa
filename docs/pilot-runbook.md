@@ -85,8 +85,9 @@ tampered, and the marker is the only link to what Zenflows already has.
 ## 5. Blocked rows
 
 A blocked row is never retried automatically: something does not add up and a
-person must decide. There is no operator UI yet (release bead 4ku.8), so
-resolving is a developer action. Collect, then open a Beads issue with:
+person must decide. There is no operator UI yet (interfacer-gui #949), so
+resolving is a developer action. Collect, then open a GitHub issue in
+interfacer-gui (label `marketplace`) with:
 
 1. The row: `docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select * from interfacer_zenflows_sync where order_id = '\''<order>'\''"'`.
 2. What Zenflows has for the marker (admin key from `docker inspect zenflows-web-1`
@@ -142,6 +143,9 @@ after the backup are gone: tell those buyers and sellers.
 | People must sign in again to the marketplace | Medusa restarted (login challenges are in memory). | Expected. |
 | Sellers say they got no notification | `docker ps` shows `interfacer-gateway-20000-inbox-1`; its logs. | Notices are best-effort and the gateway answers 200 even on errors: ask the seller to check Selling, then fix the inbox. |
 | Many pending rows, all with network errors | Zenflows (`/zenflows`: `web`, `pgbouncer`, `db`, `zvmlet`). | Restore Zenflows; rows catch up within minutes. |
+| A buyer is told the seller holds fewer units (`stock_exceeds_onhand: at most N available`) | The seller used or moved units in Interfacer after listing them. | Expected: Medusa already took the units the seller no longer holds off sale. If the seller still has them, they add them in Start selling ("I made more units"), then raise the stock. |
+| A seller cannot mark an order delivered (`listing_resource_unavailable` or `catalog_owner_required`) | The seller no longer holds enough of the product in Interfacer (or no longer owns it). Nothing was captured. | Ask the seller whether they still have the item. If not, the buyer asks to cancel and the seller accepts. |
+| A seller cannot mark an order delivered (`zenflows_mapping_required: …`) | The handover cannot be recorded in Interfacer: the reason names what is missing (buyer Person, unit, registry). Nothing was captured. | A configuration or data problem: open an issue with the order id and the reason. Do not deliver outside the marketplace. |
 | Medusa image not updated after a push to `staging` | The GHCR package is private, so Watchtower cannot pull it; the container opts out of Watchtower. | Rebuild on the host from the `staging` branch (deploy-pilot.md) and `docker compose up -d`. |
 
 ## 8. Before onboarding real participants
