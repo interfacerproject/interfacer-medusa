@@ -12,6 +12,7 @@ import { openCasesFor } from "../../../../modules/interfacer/aftersale"
 import { readListingsStock } from "../../../../modules/interfacer/listing-stock"
 import { AUTHORIZATION_DAYS, STRIPE_PROVIDER_ID } from "../../../../modules/interfacer/settlement"
 import { buyerDetails, type AddressRecord } from "../../../../modules/interfacer/business-buyer"
+import { isServiceListing } from "../../../../modules/interfacer/service-listing"
 
 export async function GET(req: MedusaRequest, res: MedusaResponse) {
   if (!allowMarketStorefront(req, res)) return
@@ -22,12 +23,14 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   // Units on sale (available), paid but not yet handed over (reserved); null
   // until checkout setup. Delivered units leave the stock, so sold = orders.
   const stock = await readListingsStock(req.scope, bindings.map(b => b.id))
-  const listings = bindings.map(b => ({ ...b, stock: stock.get(b.id) ?? null }))
+  // offer: a service sold on its own, or units of a product.
+  const listings = bindings.map(b => ({ ...b, offer: isServiceListing(b) ? "service" : "product",
+    stock: stock.get(b.id) ?? null }))
   const catalog = await integration.listCatalogEntries({ owner_agent_id: person }, { take: 500, order: { revision: "ASC" } })
   const quotes = await integration.listBuildQuotes({ provider_person_id: person }, { take: 500 })
   const offers = quotes.length ? await integration.listBuildOffers({ quote_id: quotes.map(q => q.id) }, { take: 500 }) : []
   const sold = new Map<string, Record<string, unknown>>([
-    ...listings.map(b => [b.medusa_variant_id, { kind: "stock", listing_id: b.id, resource_id: b.catalog_resource_id }] as const),
+    ...listings.map(b => [b.medusa_variant_id, { kind: "stock", offer: b.offer, listing_id: b.id, resource_id: b.catalog_resource_id }] as const),
     ...offers.map(o => {
       const q = quotes.find(x => x.id === o.quote_id)!
       return [o.medusa_variant_id, { kind: "build", quote_id: q.id, design_id: q.design_id, service_id: q.service_id,

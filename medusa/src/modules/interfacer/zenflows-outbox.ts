@@ -13,7 +13,7 @@ import { verifyZenflowsBody, zenflowsBody } from "./zenflows-signing"
 import { readZenflowsPerson } from "./zenflows-person"
 
 export type MilestoneInput = {
-  action: "transfer" | "produce"
+  action: "transfer" | "produce" | "deliverService"
   quantity: number
   has_point_in_time: Date
   note: string
@@ -25,6 +25,8 @@ export type MilestoneInput = {
   // Live stock: transfer the sold units of the seller's own Zenflows resource instead
   // of raising a stand-in; the destination is marked instead of the source.
   source_resource_id?: string
+  // deliverService: the spec the service conforms to (a live service listing).
+  resource_conforms_to?: string
 }
 
 // Deterministic from immutable receipt facts + the configured registry mapping:
@@ -37,10 +39,12 @@ export function syncPayloadFor(input: MilestoneInput, cfg: ZenflowsConfig): Mile
   if (!unit) throw new Error("zenflows_unit_required")
   if (provider === receiver) throw new Error("zenflows_self_transfer_forbidden")
   if (!Number.isFinite(input.quantity) || input.quantity <= 0) throw new Error("zenflows_positive_quantity_required")
+  if (input.action === "deliverService" && !input.resource_conforms_to) throw new Error("zenflows_service_spec_required")
   return { target: cfg.url, action: input.action, provider, receiver, unit, spec_name: "Product",
     quantity: input.quantity, has_point_in_time: input.has_point_in_time.toISOString(),
     resource_name: input.resource_name, resource_tracking_id: input.resource_tracking_id, note: input.note,
-    ...(input.source_resource_id ? { source_resource_id: input.source_resource_id } : {}) }
+    ...(input.source_resource_id ? { source_resource_id: input.source_resource_id } : {}),
+    ...(input.resource_conforms_to ? { resource_conforms_to: input.resource_conforms_to } : {}) }
 }
 
 export function assertSameSyncPayload(existing: { payload_hash: string }, candidate: MilestonePayload) {
@@ -70,9 +74,10 @@ function medusaStore(integration: InterfacerService): SyncStore {
 // A live listing's handover moves the seller's REAL Zenflows resource: it must
 // be recordable there (agents, unit, registry configured) or it does not
 // happen. Called before anything is captured or handed over; a fixture
-// milestone (no source resource) may still stay a local-only receipt.
+// milestone (no source resource) may still stay a local-only receipt. A
+// delivered service is only ever live.
 export function assertMilestoneMappable(input: MilestoneInput, cfg: ZenflowsConfig | null) {
-  if (!input.source_resource_id) return
+  if (!input.source_resource_id && input.action !== "deliverService") return
   try { syncPayloadFor(input, requireConfig(cfg)) }
   catch (e) {
     if (e instanceof MedusaError) throw e
