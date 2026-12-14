@@ -49,6 +49,7 @@ class FakeZenflows {
     const kind = query.includes("createProcess") ? "createProcess"
       : query.includes("createEconomicEvent") ? variables.e.action
       : query.includes("economicResources") ? "economicResources"
+      : query.includes("economicEvents") ? "economicEvents"
       : query.includes("processes") ? "processes" : "resourceSpecifications"
     this.calls.push(kind)
     const fault = this.faults.find(f => f.match === kind && f.times > 0)
@@ -96,6 +97,21 @@ class FakeZenflows {
           resourceInventoriedAs: src.id, toResourceInventoriedAs: dest.id, quantity: v.e.resourceQuantity.hasNumericalValue }
         this.events.push(e)
         return { createEconomicEvent: { economicEvent: { id: e.id } } }
+      }
+      case "deliverService": {
+        const e = { id: this.id(), action: "deliverService", provider: v.e.provider, receiver: v.e.receiver,
+          note: v.e.note, resourceConformsTo: v.e.resourceConformsTo, quantity: v.e.resourceQuantity.hasNumericalValue }
+        this.events.push(e)
+        return { createEconomicEvent: { economicEvent: { id: e.id } } }
+      }
+      case "economicEvents": {
+        const sorted = [...this.events].sort((a, b) => a.id < b.id ? -1 : 1).filter(e => !v.after || e.id > v.after)
+        const page = sorted.slice(0, v.first ?? 100)
+        return { economicEvents: { edges: page.map(e => ({ node: { id: e.id, note: e.note, action: { id: e.action },
+          provider: { id: e.provider }, receiver: { id: e.receiver },
+          resourceConformsTo: e.resourceConformsTo ? { id: e.resourceConformsTo } : null,
+          resourceQuantity: { hasNumericalValue: e.quantity } } })),
+          pageInfo: { hasNextPage: sorted.length > page.length, endCursor: page.at(-1)?.id ?? null } } }
       }
       case "economicResources": {
         const m = String(v.m).toLowerCase()
@@ -329,4 +345,55 @@ test("enforced authz: no write leaves unsigned; each relayed signature sends exa
   assert.equal(state.status, "done")
   assert.deepEqual(zf.signedBy.map(h => h?.["zenflows-sign"]), ["sig-process", "sig-create", "sig-transfer"])
   assert.deepEqual([zf.count("process"), zf.count("produce"), zf.count("transfer")], [1, 1, 1])
+})
+
+function servicePayload(): MilestonePayload {
+  return { ...payload("transfer"), action: "deliverService", quantity: 3, resource_conforms_to: "spec-service",
+    note: "interfacer-marketplace deliverService order=order_one service=06GSERVICE000000000000000A" }
+}
+
+test("service: one deliverService event from the seller to the buyer; nothing raised, moved or produced", async () => {
+  const { zf, store, run, tag } = harness(fresh(servicePayload()))
+  const done = await run()
+  assert.equal(done.status, "done")
+  assert.deepEqual([zf.count("process"), zf.count("raise"), zf.count("transfer"), zf.count("deliverService")], [0, 0, 0, 1])
+  const e = zf.events[0]
+  assert.deepEqual([e.provider, e.receiver, e.resourceConformsTo, e.quantity],
+    [payload().provider, payload().receiver, "spec-service", 3])
+  assert.ok(e.note.includes(tag))
+  assert.equal(zf.resources.length, 0)
+  assert.equal(done.transfer_event_id, e.id)
+  assert.deepEqual(store.completed, ["ifzs_one"])
+})
+
+test("service: a lost response is reconciled by scanning events for the marker, never re-sent", async () => {
+  const { zf, run } = harness(fresh(servicePayload()))
+  zf.fault("deliverService", "lose")
+  const first = await run()
+  assert.equal(first.status, "pending")
+  assert.equal(first.inflight_step, "transfer")
+  const done = await run(1_000)
+  assert.equal(done.status, "done")
+  assert.equal(zf.count("deliverService"), 1)
+  assert.equal(done.transfer_event_id, zf.events[0].id)
+})
+
+test("service: nothing committed, re-sent once after the settle window", async () => {
+  const { zf, run } = harness(fresh(servicePayload()))
+  zf.fault("deliverService", "drop")
+  await run()
+  assert.equal((await run(10_000)).status, "pending")
+  assert.equal((await run(61_000)).status, "done")
+  assert.equal(zf.count("deliverService"), 1)
+})
+
+test("service: the write is the exact deliverService event the seller signs", async () => {
+  const state = fresh(servicePayload())
+  const write = await buildWrite(state, "transfer", async () => { throw new Error("no reads needed") })
+  assert.deepEqual(write.variables.e, { action: "deliverService", provider: payload().provider,
+    receiver: payload().receiver, resourceConformsTo: "spec-service",
+    resourceQuantity: { hasNumericalValue: 3, hasUnit: "unit-one" }, hasPointInTime: "2026-10-26T09:59:00.000Z",
+    note: servicePayload().note + " interfacer-sync=" + state.marker })
+  await assert.rejects(buildWrite(fresh({ ...servicePayload(), resource_conforms_to: undefined }), "transfer",
+    async () => ({})), /zenflows_service_spec_required/)
 })

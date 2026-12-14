@@ -13,7 +13,8 @@ import type InterfacerService from "./service"
 import { assertMilestoneAllowed } from "./settlement"
 import { assertMilestoneMappable, enqueueMilestone, resumeMilestone, runZenflowsSyncSafely, withSync, type MilestoneInput } from "./zenflows-outbox"
 import { zenflowsConfig } from "./zenflows-event"
-import { readResource } from "./zenflows-registry"
+import { readInstance, readResource } from "./zenflows-registry"
+import { isServiceListing } from "./service-listing"
 
 function refuse(reason: string): never {
   throw new MedusaError(MedusaError.Types.NOT_ALLOWED, reason)
@@ -98,11 +99,23 @@ export async function deliverOrder(container: MedusaContainer, orderId: string, 
     // Live listing: the k units of the seller's REAL Zenflows resource move to the
     // buyer (no stand-in raise). Fixture listing: a per-listing stand-in.
     const live = binding.policy_version === LIVE_POLICY
-    if (live && identity.zenflows_person_id === binding.seller_agent_id) refuse("self_purchase_forbidden")
+    // A service sold on its own: nothing moves, the seller records that they
+    // performed it for the buyer (deliverService), still only while accountable.
+    const service = isServiceListing(binding)
+    if ((live || service) && identity.zenflows_person_id === binding.seller_agent_id) refuse("self_purchase_forbidden")
     // Listings bound before the unit was stored on the binding take it from the
     // resource itself (the same unit its quantities are counted in).
-    const unit = live ? binding.zenflows_unit_id ?? (await readResource(binding.catalog_resource_id))?.unit : undefined
-    const milestoneAt = (has_point_in_time: Date): MilestoneInput => ({
+    const unit = live ? binding.zenflows_unit_id ?? (await readResource(binding.catalog_resource_id))?.unit
+      : service ? binding.zenflows_unit_id ?? undefined : undefined
+    const serviceSpec = service ? (await readInstance()).specs.service.id : undefined
+    const milestoneAt = (has_point_in_time: Date): MilestoneInput => service ? {
+      action: "deliverService", quantity: units, has_point_in_time,
+      note: `interfacer-marketplace deliverService order=${orderId} service=${binding.catalog_resource_id}`,
+      resource_name: `Interfacer listing ${binding.catalog_resource_id}`,
+      resource_tracking_id: binding.catalog_resource_id,
+      receiver: identity.zenflows_person_id ?? undefined,
+      provider: binding.seller_agent_id, unit, resource_conforms_to: serviceSpec,
+    } : ({
       action: "transfer", quantity: units, has_point_in_time,
       note: `interfacer-marketplace transfer order=${orderId}`,
       resource_name: `Interfacer listing ${binding.catalog_resource_id}`,
@@ -122,7 +135,8 @@ export async function deliverOrder(container: MedusaContainer, orderId: string, 
         assertMilestoneMappable(milestoneAt(new Date()), zenflowsConfig())
         // Zenflows does not stop a transfer from overdrawing the seller's resource:
         // the units must still be on hand (used or moved outside the marketplace?)
-        // before anything is captured or handed over.
+        // before anything is captured or handed over. A service: the seller must
+        // still be accountable for it (checked there), no units to count.
         const onhand = await sellableOnhand(container, binding, orderId)
         if (onhand !== null && onhand < units) refuse("listing_resource_unavailable")
         // Stripe: the buyer's payment is captured here, as the item is handed over.
@@ -165,7 +179,7 @@ export async function deliverOrder(container: MedusaContainer, orderId: string, 
       // live write runs (inline here, else the scheduled job). A failed or lost
       // remote step stays pending and is reconciled, never blindly replayed.
       return { enqueued: await enqueueMilestone(integration, {
-        action: "transfer", provider_id: binding.seller_agent_id, receiver_id: identity.person_id,
+        action: service ? "deliverService" : "transfer", provider_id: binding.seller_agent_id, receiver_id: identity.person_id,
         resource_id: binding.catalog_resource_id, dpp_id: binding.source_dpp_id,
         order_id: orderId, quantity: units, has_point_in_time,
       }, milestone) }
