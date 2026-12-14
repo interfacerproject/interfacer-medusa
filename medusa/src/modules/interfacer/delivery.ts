@@ -14,7 +14,7 @@ import { assertMilestoneAllowed } from "./settlement"
 import { assertMilestoneMappable, enqueueMilestone, resumeMilestone, runZenflowsSyncSafely, withSync, type MilestoneInput } from "./zenflows-outbox"
 import { zenflowsConfig } from "./zenflows-event"
 import { readInstance, readResource } from "./zenflows-registry"
-import { isServiceListing, requireServiceSeller } from "./service-listing"
+import { isServiceListing } from "./service-listing"
 
 function refuse(reason: string): never {
   throw new MedusaError(MedusaError.Types.NOT_ALLOWED, reason)
@@ -133,10 +133,10 @@ export async function deliverOrder(container: MedusaContainer, orderId: string, 
         // A live handover that Zenflows cannot record (no buyer Person, no unit,
         // no registry) is refused here, before the buyer's money is captured.
         assertMilestoneMappable(milestoneAt(new Date()), zenflowsConfig())
-        if (service) await requireServiceSeller(binding)
         // Zenflows does not stop a transfer from overdrawing the seller's resource:
         // the units must still be on hand (used or moved outside the marketplace?)
-        // before anything is captured or handed over.
+        // before anything is captured or handed over. A service: the seller must
+        // still be accountable for it (checked there), no units to count.
         const onhand = await sellableOnhand(container, binding, orderId)
         if (onhand !== null && onhand < units) refuse("listing_resource_unavailable")
         // Stripe: the buyer's payment is captured here, as the item is handed over.
