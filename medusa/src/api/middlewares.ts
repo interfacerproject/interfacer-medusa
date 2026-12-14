@@ -10,13 +10,14 @@ import { requireOnhandForCheckout } from "../modules/interfacer/listing-stock"
 import { allowMarketRequest, allowMarketStorefront, pilotProxyOnly } from "./market-guard"
 import { checkoutSettlement, evidenceSeller, verifyStripePayment } from "../modules/interfacer/settlement"
 import { STRIPE_PROVIDER_ID } from "../modules/interfacer/payments"
+import { readBusinessBuyer, type AddressLike } from "../modules/interfacer/business-buyer"
 
 import { authFromHeader, AUTH_HEADER, checkoutOperationParams } from "../modules/interfacer/signed-envelope"
 
 async function prepareCheckout(req: MedusaRequest, _res: MedusaResponse, next: MedusaNextFunction) {
   try {
     const carts = req.scope.resolve<ICartModuleService>(Modules.CART)
-    const cart = await carts.retrieveCart(req.params.id, { relations: ["items"] })
+    const cart = await carts.retrieveCart(req.params.id, { relations: ["items", "billing_address"] })
     const evidence = await checkoutEvidence(req.scope, cart)
     if (evidence) {
       if ((req as AuthenticatedMedusaRequest).auth_context?.actor_id !== evidence.customerId) refuse("interfacer_cart_customer_mismatch")
@@ -55,6 +56,19 @@ function nativeStripeSessionRefused(req: MedusaRequest, res: MedusaResponse, nex
   next()
 }
 
+// A business buyer's company, VAT number and billing address are checked when
+// they reach the cart, before any payment, with a reason the buyer can act on.
+// (The checkout checks them again, and the buyer signs them.)
+export function businessBuyerChecked(req: MedusaRequest, res: MedusaResponse, next: MedusaNextFunction) {
+  const address = (req.body as { billing_address?: unknown } | undefined)?.billing_address
+  if (address && typeof address === "object") {
+    const business = readBusinessBuyer(address as AddressLike)
+    if ("problem" in business)
+      return void res.status(400).json({ type: "invalid_data", reason: business.problem, message: business.problem })
+  }
+  next()
+}
+
 type Guard = (req: MedusaRequest, res: MedusaResponse) => boolean
 const guarded = (allow: Guard) => (req: MedusaRequest, res: MedusaResponse, next: MedusaNextFunction) => {
   if (allow(req, res)) next()
@@ -69,6 +83,10 @@ export default defineMiddlewares({ routes: [{
 }, {
   // Stripe webhooks reach a pilot through the GUI's raw-body relay only.
   matcher: "/hooks/*", middlewares: [pilotProxyOnly],
+}, {
+  matcher: "/store/carts", method: "POST", middlewares: [businessBuyerChecked],
+}, {
+  matcher: "/store/carts/:id", method: "POST", middlewares: [businessBuyerChecked],
 }, {
   matcher: "/store/payment-collections/:id/payment-sessions", method: "POST",
   middlewares: [nativeStripeSessionRefused],

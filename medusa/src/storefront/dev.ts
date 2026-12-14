@@ -128,7 +128,7 @@ export async function demoSigningOperation(req: MedusaRequest, scene: Demo) {
   const action = (req.body as { action?: string })?.action
   if (action === "checkout" || action === "build") {
     const b = strictBody(req, action === "checkout" ? ["action", "cartId"] : ["action", "cartId", "quoteId"])
-    const cart = await req.scope.resolve<ICartModuleService>(Modules.CART).retrieveCart(b.cartId, { relations: ["items"] })
+    const cart = await req.scope.resolve<ICartModuleService>(Modules.CART).retrieveCart(b.cartId, { relations: ["items", "billing_address"] })
     if (cart.customer_id !== scene.customer_id) refuse("demo_cart_required")
     if (action === "build") {
       const quote = await readBuildQuote(req.scope.resolve<InterfacerService>(INTERFACER_MODULE), b.quoteId)
