@@ -40,8 +40,8 @@ export default async function verify({ container, args }: ExecArgs) {
   await assert.rejects(() => integration.softDeleteBuildOffers([state.accepted.offer.id]), /interfacer_immutable/)
   await assert.rejects(() => integration.updateBuildAcceptances({ id: state.accepted.acceptance.id, quote_id: "forged" }), /interfacer_immutable/)
   await assert.rejects(() => integration.deleteBuildAcceptances([state.accepted.acceptance.id]), /interfacer_immutable/)
-  await assert.rejects(() => acceptBuild(container, "unknown", "unknown", "unknown"), /local_fixture_mode_required/)
-  await assert.rejects(() => produceBuild(container, state.order.id), /local_fixture_mode_required/)
+  await assert.rejects(() => acceptBuild(container, "unknown", "unknown", "unknown"), /commerce_mode_required/)
+  await assert.rejects(() => produceBuild(container, state.order.id), /commerce_mode_required/)
   // Real always-on native workflow hook, without HTTP preparation or fixture mode.
   const { errors } = await completeCartWorkflow(container).run({ input: { id: state.direct_cart }, throwOnError: false })
   assert.match(errors[0]?.error.message, /interfacer_checkout_evidence_required/)

@@ -53,8 +53,8 @@ export default async function verify({ container }: ExecArgs) {
   const mode = process.env.INTERFACER_AUTH_MODE
   process.env.INTERFACER_AUTH_MODE = "disabled"
   try {
-    await assert.rejects(() => seedMatching(container), /local_fixture_mode_required/)
-    await assert.rejects(() => matchDesign(container, designs[0].id), /local_fixture_mode_required/)
+    await assert.rejects(() => seedMatching(container), /commerce_mode_required/)
+    await assert.rejects(() => matchDesign(container, designs[0].id), /commerce_mode_required/)
   } finally { process.env.INTERFACER_AUTH_MODE = mode }
   console.log("ALL P4 CHECKS PASSED (structured synthetic capabilities, not tags or external manufacturability proof)")
 }
