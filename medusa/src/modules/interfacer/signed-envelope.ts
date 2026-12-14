@@ -3,6 +3,7 @@ import { MedusaError } from "@medusajs/framework/utils"
 import { canonicalOperation } from "./envelope-canonical"
 import { resolveLocalPersonPublicKey } from "./local-person-key-resolver"
 import { commerceAudience } from "./deployment"
+import { readBusinessBuyer, type AddressLike } from "./business-buyer"
 
 export interface Resource { id: string; name: string; primaryAccountable: { id: string } }
 export interface SignedOperation {
@@ -46,10 +47,14 @@ export function verifySignedOperation(auth: unknown, op: string, params: unknown
 
 // Bind buyer authorization to the cart, resolved immutable purchase references,
 // currency and actual priced lines. Editable cart metadata cannot manufacture it.
+// A business buyer also signs their company, VAT number and billing address
+// (null for a private buyer), so they cannot change after the payment.
 export function checkoutOperationParams(cart: { id: string; currency_code?: string; items?: {
   variant_id?: string | null; quantity: unknown; unit_price?: unknown
-}[] }, purchase: unknown) {
-  return { cart_id: cart.id, currency_code: cart.currency_code, purchase,
+}[]; billing_address?: AddressLike }, purchase: unknown) {
+  const business = readBusinessBuyer(cart.billing_address)
+  if ("problem" in business) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, business.problem)
+  return { cart_id: cart.id, currency_code: cart.currency_code, purchase, business: business.buyer,
     items: (cart.items ?? []).map(i => ({ variant_id: i.variant_id,
       quantity: Number(i.quantity), unit_price: Number(i.unit_price) }))
       .sort((a, b) => String(a.variant_id) < String(b.variant_id) ? -1 : String(a.variant_id) > String(b.variant_id) ? 1 : 0) }

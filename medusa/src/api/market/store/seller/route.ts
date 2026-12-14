@@ -11,6 +11,7 @@ import { withSync } from "../../../../modules/interfacer/zenflows-outbox"
 import { openCasesFor } from "../../../../modules/interfacer/aftersale"
 import { readListingsStock } from "../../../../modules/interfacer/listing-stock"
 import { AUTHORIZATION_DAYS, STRIPE_PROVIDER_ID } from "../../../../modules/interfacer/settlement"
+import { buyerDetails, type AddressRecord } from "../../../../modules/interfacer/business-buyer"
 
 export async function GET(req: MedusaRequest, res: MedusaResponse) {
   if (!allowMarketStorefront(req, res)) return
@@ -38,7 +39,8 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   for (let skip = 0; sold.size; skip += 100) {
     const { data } = await query.graph({ entity: "order", pagination: { skip, take: 100 },
       fields: ["id", "status", "created_at", "summary.*", "items.variant_id", "items.quantity", "payment_collections.payments.captured_at",
-        "payment_collections.payments.canceled_at", "payment_collections.payments.provider_id"] })
+        "payment_collections.payments.canceled_at", "payment_collections.payments.provider_id",
+        "shipping_address.*", "billing_address.*"] })
     for (const order of data) {
       const ref = order.items?.length === 1 ? sold.get(order.items[0]?.variant_id ?? "") : undefined
       if (!ref) continue
@@ -55,7 +57,8 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
       // A stock order is one line of k units; a build carries its quoted pieces.
       const quantity = ref.kind === "stock" ? Number(order.items?.[0]?.quantity ?? 1) : ref.quantity
       orders.push({ id: order.id, status: order.status, created_at: order.created_at, captured,
-        paid: captured || authorized, ...authorization, ...ref, quantity, total_eur })
+        paid: captured || authorized, ...authorization, ...ref, quantity, total_eur,
+        buyer: buyerDetails(order.shipping_address as AddressRecord, order.billing_address as AddressRecord) })
     }
     if (data.length < 100) break
   }
