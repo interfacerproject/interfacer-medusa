@@ -403,6 +403,10 @@ def vat_section():
     vb.call(f"/store/carts/{cid}", {"metadata": {"interfacer_vat": {**v["vat"], "kind": "reverse_charge", "charged_cents": 1635}}})
     pi = pay_and_confirm(cid)
     assert intent(pi)["amount"] == 1995
+    header = sign_checkout(cid)
+    honest = vat(cid)["vat"]
+    vb.call(f"/store/carts/{cid}", {"metadata": {"interfacer_vat": {**honest, "kind": "reverse_charge", "charged_cents": 1635}}})
+    refused(lambda: complete_with(cid, header), "authorization_denied")
     order = vb.complete_signed(cid)
     assert order["metadata"]["interfacer_vat"]["kind"] == "vat_included", order["metadata"]
 
@@ -455,6 +459,37 @@ def vat_section():
     order = vb.complete_signed(cid)
     assert order["metadata"]["interfacer_vat"]["reason"] == "vies_unavailable" and order["items"][0]["unit_price"] == 19.95
     stub_post("/__test/vies", "down=false")
+
+    print("  the buyer turns private after opening a business payment: the new payment is for 19.95", flush=True)
+    scene2 = c.bootstrap()
+    vb2 = StripeBuyer(scene2)
+    cid2 = vb2.cart()
+    vb2.call(f"/store/carts/{cid2}", {"billing_address": billing("DE123456784")})
+    vb2.call(f"/store/carts/{cid2}/line-items", {"variant_id": scene2["products"][0]["variant_id"], "quantity": 1})
+    first, _ = vb2.pay(cid2)
+    assert intent(first)["amount"] == 1635
+    vb2.call(f"/store/carts/{cid2}", {"billing_address": billing()})
+    second, account2 = vb2.pay(cid2)
+    assert intent(second)["amount"] == 1995 and intent(second)["application_fee_amount"] == 160, intent(second)
+    vb2.confirm(second, account2)
+    assert vb2.complete_signed(cid2)["metadata"]["interfacer_vat"]["charged_cents"] == 1995
+
+    print("  a build for an Italian business from a German maker: the net quote is charged and the maker produces it", flush=True)
+    signed(TAX, {"vat_registered": True, "vat_number": "DE123456788", "vat_rate_bps": 1900}, TAX_OP, MAKER)
+    quote = vb2.call("/market/match", {"designId": "ifdes_p4_organizer"})["matches"][0]["quote"]
+    bid = vb2.cart()
+    italy = {**billing(), "country_code": "it", "city": "Roma", "postal_code": "00100"}
+    vb2.call(f"/store/carts/{bid}", {"shipping_address": italy,
+                                     "billing_address": {**billing("IT12345678904", "it"), "city": "Roma", "postal_code": "00100"}})
+    vb2.signed("/market/build-orders", {"cartId": bid, "quoteId": quote["id"]}, {"action": "build", "cartId": bid, "quoteId": quote["id"]})
+    bpi, bacct = vb2.pay(bid)
+    assert intent(bpi)["amount"] == 1597, intent(bpi)  # 19.00 / 1.19
+    vb2.confirm(bpi, bacct)
+    border = vb2.complete_signed(bid)
+    assert border["metadata"]["interfacer_vat"]["kind"] == "reverse_charge"
+    assert vb2.capture(border)["captured"] is True
+    produced = vb2.signed(f"/market/build-orders/{border['id']}/produce", {}, {"action": "produce", "orderId": border["id"]})
+    assert produced["receipt"]["action"] == "produce"
 
 
 if __name__ == "__main__":

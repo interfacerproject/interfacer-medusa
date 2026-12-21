@@ -5,6 +5,7 @@
 // checks. Cart metadata only carries a frozen copy, which the buyer signs and
 // which completion recomputes from server records (never calling VIES).
 import type { ICartModuleService, MedusaContainer } from "@medusajs/framework/types"
+import { refreshPaymentCollectionForCartWorkflow } from "@medusajs/core-flows"
 import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
 import { INTERFACER_MODULE } from "./index"
 import type InterfacerService from "./service"
@@ -121,6 +122,9 @@ async function writeTreatment(container: MedusaContainer, cart: VatCart, evidenc
   if (updates.length) await carts.updateLineItems(updates as any)
   if (canonicalJson(cart.metadata?.interfacer_vat ?? null) !== canonicalJson(vat))
     await carts.updateCarts(cart.id, { metadata: { ...cart.metadata, interfacer_vat: vat } })
+  // New prices: the payment collection takes the new total and drops the
+  // sessions opened for the old one, so the next payment is for this amount.
+  if (updates.length) await refreshPaymentCollectionForCartWorkflow(container).run({ input: { cart_id: cart.id } })
 }
 
 // Recomputes the frozen treatment from server records only (the profile in
@@ -132,6 +136,9 @@ export async function verifyVatTreatment(container: MedusaContainer, cart: VatCa
   const profile = await currentTaxProfile(container, evidenceSeller(evidence as any))
   const ids = [frozen!.vies?.seller_check_id, frozen!.vies?.buyer_check_id].filter((x): x is string => typeof x === "string")
   const rows = ids.length ? await integrationOf(container).listVatChecks({ id: ids }, { take: 2 }) : []
+  // An answer older than the authorization window backs no reverse charge.
+  if (rows.some(r => checkExpired(r.checked_at instanceof Date ? r.checked_at.toISOString() : String(r.checked_at))))
+    refuse("interfacer_vat_treatment_changed")
   const find = (id: unknown) => { const r = rows.find(x => x.id === id); return r ? checkRecord(r as any) : null }
   const gross = await grossUnitCents(container, evidence)
   const expected = combine(evidence, cart, gross, profile,
@@ -153,4 +160,22 @@ export async function ensureVatTreatment(container: MedusaContainer, cartId: str
     try { return await verifyVatTreatment(container, cart, evidence) } catch { /* stale or missing: apply */ }
   }
   return applyVatTreatment(container, cartId, customerId)
+}
+
+// What a build order was charged: its quote, or the quote's net under reverse
+// charge (the VAT treatment frozen on the order). null: the treatment is not
+// one of this quote. Orders placed before #1008 have no treatment.
+export function buildChargedCents(quote_cents: number,
+  vat: { lines?: { unit_gross_cents?: number }[]; charged_cents?: number } | null | undefined): number | null {
+  if (!vat) return quote_cents
+  if (vat.lines?.length !== 1 || vat.lines[0].unit_gross_cents !== quote_cents || typeof vat.charged_cents !== "number")
+    return null
+  return vat.charged_cents
+}
+
+// A VIES answer may back a reverse charge until the authorization window has
+// passed (reuse window 24 h + 7 days of authorization = 8 days).
+const CHECK_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000
+export function checkExpired(checked_at: string | null | undefined, now: Date = new Date()): boolean {
+  return !!checked_at && now.getTime() - new Date(checked_at).getTime() > CHECK_MAX_AGE_MS
 }

@@ -119,7 +119,13 @@ why, and shows the seller what to write on their invoice. Design:
     that country, both numbers valid on VIES (asked as the seller, so the
     answer has a consultation number): the line becomes the **net** price.
 - VIES never blocks a purchase (no answer ⇒ the gross price). Definite answers
-  are reused for 24 h (`interfacer_vat_check`).
+  are reused for 24 h (`interfacer_vat_check`); a reverse charge completes on
+  answers at most 8 days old (24 h + the 7-day authorization), else it is
+  asked again.
+- A new price also updates the cart's payment collection, so a payment opened
+  for the old amount is replaced by one for the new amount.
+- A build is produced at the price its treatment charged: the quote, or its
+  net under reverse charge.
 - The buyer signs the treatment (`vat` in `commerce.order.authorize`);
   completion recomputes it from the profile, the named VIES checks and the
   current prices and refuses any difference (`interfacer_vat_treatment_changed`).
@@ -192,7 +198,10 @@ Medusa refuses to start with a half-configured Stripe (`payment_config_invalid: 
   with goods shipped to Germany pays 16.35 (fee 1.31) with a VIES consultation
   number; turning private restores 19.95; a changed shipping country or seller
   rate after signing is refused; shipping to Italy charges VAT; VIES down
-  charges VAT and the order completes. `PROBE_PORT` runs it when 9000 is busy.
+  charges VAT and the order completes; a buyer who turns private after
+  opening a business payment gets a new payment for 19.95; a build for an
+  Italian business from a German maker is charged its net (15.97) and
+  produced. `PROBE_PORT` runs it when 9000 is busy.
   Docker by default; `PAYMENTS_PROBE_DB=external DATABASE_URL=…` uses an
   existing empty Postgres.
 - GUI: `pnpm run test:market` (prepare → pay → capture at delivery, resume

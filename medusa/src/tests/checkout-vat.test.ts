@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { linePriceUpdate } from "../modules/interfacer/checkout-vat"
+import { buildChargedCents, checkExpired, linePriceUpdate } from "../modules/interfacer/checkout-vat"
 import { checkoutOperationParams } from "../modules/interfacer/signed-envelope"
 import { canonicalOperation } from "../modules/interfacer/envelope-canonical"
 import { vatTreatment, type VatInput } from "../modules/interfacer/vat-treatment"
@@ -39,4 +39,20 @@ test("the buyer signs the VAT treatment frozen on the cart (null when none was a
   assert.deepEqual(signed.vat, rc)
   const other = checkoutOperationParams({ ...cart, metadata: { interfacer_vat: included } }, {})
   assert.notEqual(canonicalOperation(other), canonicalOperation(signed))
+})
+
+test("a build is paid what its VAT treatment charged: the quote, or its net under reverse charge", () => {
+  const vat = (gross: number, charged: number) => ({ lines: [{ unit_gross_cents: gross }], charged_cents: charged })
+  assert.equal(buildChargedCents(1900, null), 1900) // orders before #1008
+  assert.equal(buildChargedCents(1900, vat(1900, 1557)), 1557)
+  assert.equal(buildChargedCents(1900, vat(1900, 1900)), 1900)
+  assert.equal(buildChargedCents(1900, vat(2500, 2049)), null) // a treatment of another price
+  assert.equal(buildChargedCents(1900, { lines: [] }), null)
+})
+
+test("a VIES answer used for reverse charge expires: at completion, after the authorization window", () => {
+  const now = new Date("2026-12-30T00:00:00.000Z")
+  assert.equal(checkExpired("2026-12-22T00:00:01.000Z", now), false)
+  assert.equal(checkExpired("2026-12-21T23:59:59.000Z", now), true) // older than 8 days
+  assert.equal(checkExpired(null, now), false)
 })
