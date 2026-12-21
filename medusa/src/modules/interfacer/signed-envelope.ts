@@ -48,13 +48,15 @@ export function verifySignedOperation(auth: unknown, op: string, params: unknown
 // Bind buyer authorization to the cart, resolved immutable purchase references,
 // currency and actual priced lines. Editable cart metadata cannot manufacture it.
 // A business buyer also signs their company, VAT number and billing address
-// (null for a private buyer), so they cannot change after the payment.
+// (null for a private buyer), so they cannot change after the payment, and
+// the VAT treatment frozen on the cart (gui #1008; null before it is applied).
 export function checkoutOperationParams(cart: { id: string; currency_code?: string; items?: {
   variant_id?: string | null; quantity: unknown; unit_price?: unknown
-}[]; billing_address?: AddressLike }, purchase: unknown) {
+}[]; billing_address?: AddressLike; metadata?: Record<string, unknown> | null }, purchase: unknown) {
   const business = readBusinessBuyer(cart.billing_address)
   if ("problem" in business) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, business.problem)
   return { cart_id: cart.id, currency_code: cart.currency_code, purchase, business: business.buyer,
+    vat: (cart.metadata?.interfacer_vat ?? null) as unknown,
     items: (cart.items ?? []).map(i => ({ variant_id: i.variant_id,
       quantity: Number(i.quantity), unit_price: Number(i.unit_price) }))
       .sort((a, b) => String(a.variant_id) < String(b.variant_id) ? -1 : String(a.variant_id) > String(b.variant_id) ? 1 : 0) }

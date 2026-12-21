@@ -9,7 +9,7 @@ import { readBusinessBuyer, type AddressLike } from "./business-buyer"
 export type CheckoutItem = {
   id: string; product_id?: string | null; variant_id?: string | null; quantity: BigNumberValue
   metadata?: Record<string, unknown> | null
-  unit_price?: BigNumberValue; adjustments?: { amount: BigNumberValue }[]; tax_lines?: { rate: BigNumberValue }[]
+  unit_price?: BigNumberValue; is_custom_price?: boolean | null; adjustments?: { amount: BigNumberValue }[]; tax_lines?: { rate: BigNumberValue }[]
   variant?: { manage_inventory?: boolean; allow_backorder?: boolean; inventory_items?: { required_quantity?: BigNumberValue }[] }
 }
 export type CheckoutCart = {

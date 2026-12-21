@@ -7,6 +7,7 @@ import type { ICartModuleService } from "@medusajs/framework/types"
 import { allowLocalRequest } from "../api/dev/interfacer/local-guard"
 import { checkoutEvidence, refuse } from "../modules/interfacer/checkout-guard"
 import { checkoutOperationParams } from "../modules/interfacer/signed-envelope"
+import { ensureVatTreatment } from "../modules/interfacer/checkout-vat"
 import { INTERFACER_MODULE } from "../modules/interfacer"
 import type InterfacerService from "../modules/interfacer/service"
 import { readBuildQuote } from "../modules/interfacer/build-purchase"
@@ -128,6 +129,8 @@ export async function demoSigningOperation(req: MedusaRequest, scene: Demo) {
   const action = (req.body as { action?: string })?.action
   if (action === "checkout" || action === "build") {
     const b = strictBody(req, action === "checkout" ? ["action", "cartId"] : ["action", "cartId", "quoteId"])
+    // Checkout: the VAT treatment is in place before the buyer signs it (gui #1008).
+    if (action === "checkout") await ensureVatTreatment(req.scope, b.cartId, scene.customer_id)
     const cart = await req.scope.resolve<ICartModuleService>(Modules.CART).retrieveCart(b.cartId, { relations: ["items", "billing_address"] })
     if (cart.customer_id !== scene.customer_id) refuse("demo_cart_required")
     if (action === "build") {

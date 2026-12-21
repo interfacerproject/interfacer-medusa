@@ -25,6 +25,7 @@ import { connectStatus, createConnectAccount, onboardingLink, STRIPE_DASHBOARD_U
   type ConnectStatus, type StripeApi } from "./stripe-connect"
 import { verifyCommerceOperation } from "./zenflows-person"
 import { requireCommerceMode } from "./deployment"
+import { applyVatTreatment } from "./checkout-vat"
 import { checkoutEvidence, type CheckoutCart } from "./checkout-guard"
 
 export function refuse(reason: string): never {
@@ -175,6 +176,8 @@ function directTerms(settlement: Settlement, total_cents: number) {
 export async function createMarketPaymentSession(container: MedusaContainer, cartId: string, customerId: string) {
   requireCommerceMode()
   stripeSettings()
+  // The VAT treatment sets the price first (net under reverse charge, gui #1008).
+  const vat = await applyVatTreatment(container, cartId, customerId)
   let cart = await readPaymentCart(container, cartId)
   if (cart.customer_id !== customerId) refuse("buyer_cart_required")
   if (cart.completed_at) refuse("cart_already_completed")
@@ -199,7 +202,7 @@ export async function createMarketPaymentSession(container: MedusaContainer, car
     const secret = session.data?.client_secret
     if (typeof secret !== "string") refuse("payment_session_failed")
     return { provider_id: STRIPE_PROVIDER_ID, client_secret: secret, stripe_account: terms.stripe_account,
-      amount_cents: total_cents }
+      amount_cents: total_cents, vat }
   })
 }
 
