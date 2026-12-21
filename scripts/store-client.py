@@ -10,11 +10,15 @@ from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = "http://127.0.0.1:9000"
+# PROBE_PORT: Medusa listens elsewhere (9000 busy); requests keep Host 127.0.0.1:9000,
+# the only host the local storefront guard accepts.
+CONNECT = (["--connect-to", "127.0.0.1:9000:127.0.0.1:" + os.environ["PROBE_PORT"]]
+           if os.environ.get("PROBE_PORT", "9000") != "9000" else [])
 transcript = []
 
 
 def request(path, body=None, token=None, key=None, signature=None, expected=200, raw=False, extra=()):
-    cmd = ["curl", "--silent", "--show-error", "--max-time", "60", "--write-out", "\nHTTP %{http_code}\n"]
+    cmd = ["curl", "--silent", "--show-error", "--max-time", "60", "--write-out", "\nHTTP %{http_code}\n", *CONNECT]
     if key:
         cmd += ["-H", "x-publishable-api-key: " + key]
     if token:

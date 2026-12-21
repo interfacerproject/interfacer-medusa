@@ -86,15 +86,44 @@ session; writes carry the person's signature (the body is the signed params).
 | Route | |
 |---|---|
 | `GET /market/store/config` | adds `payments: {provider, provider_id, publishable_key, live, terms, return_window_days, charges: "direct", capture, authorization_days}` |
-| `POST /market/store/payment` `{cartId}` | the buyer's session: `{client_secret, stripe_account, amount_cents}`; Stripe.js is initialized with `stripe_account` |
+| `POST /market/store/payment` `{cartId}` | the buyer's session: `{client_secret, stripe_account, amount_cents, vat}`; Stripe.js is initialized with `stripe_account` |
+| `POST /market/store/vat` `{cartId}` | applies the cart's VAT treatment (see below) and returns `{vat, amount_cents}`; any provider |
+| `GET`/`POST /market/store/seller/tax-profile` | the seller's VAT profile; `POST` = `commerce.seller.tax_profile` `{vat_registered, vat_number, vat_rate_bps}` |
 | `POST /market/store/capture` | the buyer's signed capture step: builds are captured, products answer `{captured: false, capture_at: "delivery"}` |
 | `GET /market/store/payouts` | the seller's account status (live from Stripe), the terms in force and signed, `dashboard_url` |
 | `POST /market/store/payouts/onboard` | `commerce.payouts.onboard`: creates the Standard account once, returns a fresh onboarding link until it can take payments |
 | `GET /market/orders/:id/aftersale` | cases, refunds, `captured`, what the caller may do now |
 | `POST /market/orders/:id/cases` and `…/cases/:case/{withdraw,respond,returned}` | the steps above |
 | `POST /market/orders/:id/refunds` | seller refund |
-| `GET /market/store/seller` | each order now has `paid`, `capture_by` (products), `refunded_eur` (refunds done) and `open_case`; plus `cases` |
+| `GET /market/store/seller` | each order has `vat` (the treatment, or null for older orders) and `total_eur` = what the buyer paid; also `paid`, `capture_by` (products), `refunded_eur` (refunds done) and `open_case`; plus `cases` |
 | `POST /hooks/payment/stripe_stripe` | Medusa's payment webhook (a **Connect** endpoint); in a pilot only via the GUI relay `/api/market-hooks/stripe` |
+
+## VAT and reverse charge (gui #1008)
+
+The seller is the merchant of record: Interfacer computes the amount, records
+why, and shows the seller what to write on their invoice. Design:
+`docs/superpowers/specs/2026-12-21-reverse-charge-design.md`.
+
+- A seller signs a tax profile (append-only, the latest is in force): not
+  VAT-registered, or registered with an EU VAT number and **one rate** their
+  prices include (1–2700 bps). Their number is checked on VIES when they sign.
+- Every marketplace cart gets a treatment (`cart.metadata.interfacer_vat`,
+  copied to the order), applied by `/market/store/vat`, by the payment route
+  and before the buyer signs:
+  - `none`: the seller is not registered;
+  - `vat_included`: the price includes VAT at the seller's rate (private
+    buyers, and business buyers who do not qualify: `reason` says why —
+    `same_country`, `xi`, `shipping_country`, `vies_unavailable`,
+    `seller_vies_invalid`, `buyer_vies_invalid`);
+  - `reverse_charge`: an EU business in another EU country, goods shipped to
+    that country, both numbers valid on VIES (asked as the seller, so the
+    answer has a consultation number): the line becomes the **net** price.
+- VIES never blocks a purchase (no answer ⇒ the gross price). Definite answers
+  are reused for 24 h (`interfacer_vat_check`).
+- The buyer signs the treatment (`vat` in `commerce.order.authorize`);
+  completion recomputes it from the profile, the named VIES checks and the
+  current prices and refuses any difference (`interfacer_vat_treatment_changed`).
+- The commission is unchanged: a percentage of what the buyer pays.
 
 ## Configuration
 
@@ -108,6 +137,8 @@ session; writes carry the person's signature (the body is the signed params).
 | `INTERFACER_SELLER_TERMS_VERSION` | bump it whenever the commission or terms change: sellers sign again |
 | `INTERFACER_RETURN_WINDOW_DAYS` | days after the milestone a return may be asked (0–90, default 14) |
 | `STRIPE_API_BASE` | tests only (the local Stripe stand-in); refused in production |
+| `INTERFACER_VIES` | `off` disables VIES checks (no reverse charge then); default on |
+| `INTERFACER_VIES_URL` | VIES REST base URL; default `https://ec.europa.eu/taxation_customs/vies/rest-api` (tests: the stand-in) |
 
 Medusa refuses to start with a half-configured Stripe (`payment_config_invalid: …`).
 
@@ -156,6 +187,12 @@ Medusa refuses to start with a half-configured Stripe (`payment_config_invalid: 
   unit; a partial refund returns 0.40 of the fee; a build charged at order;
   a lapsed authorization cancels the order. At the end Interfacer keeps exactly
   the commission on what was not refunded and the sellers' balances match.
+  Then VAT (gui #1008): the seller signs a profile; a private buyer pays 19.95
+  with 3.60 VAT shown (a forged treatment changes nothing); a German business
+  with goods shipped to Germany pays 16.35 (fee 1.31) with a VIES consultation
+  number; turning private restores 19.95; a changed shipping country or seller
+  rate after signing is refused; shipping to Italy charges VAT; VIES down
+  charges VAT and the order completes. `PROBE_PORT` runs it when 9000 is busy.
   Docker by default; `PAYMENTS_PROBE_DB=external DATABASE_URL=…` uses an
   existing empty Postgres.
 - GUI: `pnpm run test:market` (prepare → pay → capture at delivery, resume

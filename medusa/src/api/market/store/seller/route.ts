@@ -38,7 +38,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   const orders: Record<string, unknown>[] = []
   for (let skip = 0; sold.size; skip += 100) {
     const { data } = await query.graph({ entity: "order", pagination: { skip, take: 100 },
-      fields: ["id", "status", "created_at", "summary.*", "items.variant_id", "items.quantity", "payment_collections.payments.captured_at",
+      fields: ["id", "status", "created_at", "metadata", "summary.*", "items.variant_id", "items.quantity", "payment_collections.payments.captured_at",
         "payment_collections.payments.canceled_at", "payment_collections.payments.provider_id",
         "shipping_address.*", "billing_address.*"] })
     for (const order of data) {
@@ -50,15 +50,18 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
       const authorized = !captured && payments.some((p: any) => p?.provider_id === STRIPE_PROVIDER_ID && !p?.canceled_at)
       const authorization = authorized ? { capture_by: new Date(new Date(order.created_at as any).getTime() +
         AUTHORIZATION_DAYS * 86_400_000).toISOString() } : {}
-      // A build carries its quoted total; a stock sale, what the buyer paid.
-      // (Medusa 2.10's graph `total` is not computed here; the order summary is.)
-      const total_eur = typeof ref.total_eur === "number" ? ref.total_eur
+      // What the buyer paid: the VAT treatment's charged amount (the net under
+      // reverse charge, gui #1008); before it existed, a build's quoted total or
+      // the order summary (Medusa 2.10's graph `total` is not computed here).
+      const vat = ((order as any).metadata?.interfacer_vat ?? null) as { charged_cents?: number } | null
+      const total_eur = typeof vat?.charged_cents === "number" ? vat.charged_cents / 100
+        : typeof ref.total_eur === "number" ? ref.total_eur
         : Number((order as any).summary?.current_order_total ?? 0)
       // A stock order is one line of k units; a build carries its quoted pieces.
       const quantity = ref.kind === "stock" ? Number(order.items?.[0]?.quantity ?? 1) : ref.quantity
       orders.push({ id: order.id, status: order.status, created_at: order.created_at, captured,
         paid: captured || authorized, ...authorization, ...ref, quantity, total_eur,
-        buyer: buyerDetails(order.shipping_address as AddressRecord, order.billing_address as AddressRecord) })
+        buyer: buyerDetails(order.shipping_address as AddressRecord, order.billing_address as AddressRecord), vat })
     }
     if (data.length < 100) break
   }
