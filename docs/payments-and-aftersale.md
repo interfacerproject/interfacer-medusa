@@ -129,6 +129,9 @@ why, and shows the seller what to write on their invoice. Design:
 - The buyer signs the treatment (`vat` in `commerce.order.authorize`);
   completion recomputes it from the profile, the named VIES checks and the
   current prices and refuses any difference (`interfacer_vat_treatment_changed`).
+  A cart with no treatment (never asked for one, or opened before it existed)
+  completes only for a seller without VAT; otherwise
+  `interfacer_vat_treatment_required`.
 - The commission is unchanged: a percentage of what the buyer pays.
 
 ## Configuration

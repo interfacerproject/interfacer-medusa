@@ -131,10 +131,10 @@ async function writeTreatment(container: MedusaContainer, cart: VatCart, evidenc
 // force, the VIES checks it names, the current prices and quantities) and
 // refuses any difference, including line prices that are not the charged ones.
 export async function verifyVatTreatment(container: MedusaContainer, cart: VatCart, evidence: Evidence): Promise<CartVat> {
-  const frozen = cart.metadata?.interfacer_vat as CartVat | undefined
-  if (!frozen || typeof frozen !== "object") refuse("interfacer_vat_treatment_required")
+  const stored = cart.metadata?.interfacer_vat
+  const frozen = stored && typeof stored === "object" ? stored as CartVat : null
   const profile = await currentTaxProfile(container, evidenceSeller(evidence as any))
-  const ids = [frozen!.vies?.seller_check_id, frozen!.vies?.buyer_check_id].filter((x): x is string => typeof x === "string")
+  const ids = [frozen?.vies?.seller_check_id, frozen?.vies?.buyer_check_id].filter((x): x is string => typeof x === "string")
   const rows = ids.length ? await integrationOf(container).listVatChecks({ id: ids }, { take: 2 }) : []
   // An answer older than the authorization window backs no reverse charge.
   if (rows.some(r => checkExpired(r.checked_at instanceof Date ? r.checked_at.toISOString() : String(r.checked_at))))
@@ -142,11 +142,16 @@ export async function verifyVatTreatment(container: MedusaContainer, cart: VatCa
   const find = (id: unknown) => { const r = rows.find(x => x.id === id); return r ? checkRecord(r as any) : null }
   const gross = await grossUnitCents(container, evidence)
   const expected = combine(evidence, cart, gross, profile,
-    { seller: find(frozen!.vies?.seller_check_id), buyer: find(frozen!.vies?.buyer_check_id) })
-  if (canonicalJson(expected) !== canonicalJson(frozen)) refuse("interfacer_vat_treatment_changed")
+    { seller: find(frozen?.vies?.seller_check_id), buyer: find(frozen?.vies?.buyer_check_id) })
+  // No treatment on the cart (a client that never asked, or a cart opened
+  // before #1008): only a seller without VAT, whose price is the gross one.
+  if (!frozen) { if (expected.kind !== "none") refuse("interfacer_vat_treatment_required") }
+  else if (canonicalJson(expected) !== canonicalJson(frozen)) refuse("interfacer_vat_treatment_changed")
   for (const { item } of evidence.lines) {
     const line = expected.lines.find(l => l.variant_id === item.variant_id)!
-    if (toCents(item.unit_price) !== line.unit_charged_cents) refuse("interfacer_vat_treatment_changed")
+    // A build's line is its quote (or the quote's net): a custom price is refused as before.
+    if (toCents(item.unit_price) !== line.unit_charged_cents)
+      refuse(evidence.kind === "build" ? "build_fixed_quote_price_required" : "interfacer_vat_treatment_changed")
   }
   return expected
 }
