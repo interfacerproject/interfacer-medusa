@@ -12,6 +12,7 @@ import { openCasesFor } from "../../../../modules/interfacer/aftersale"
 import { readListingsStock } from "../../../../modules/interfacer/listing-stock"
 import { AUTHORIZATION_DAYS, STRIPE_PROVIDER_ID } from "../../../../modules/interfacer/settlement"
 import { buyerDetails, type AddressRecord } from "../../../../modules/interfacer/business-buyer"
+import { SELLER_ORDER_FIELDS } from "../../../../modules/interfacer/seller-orders"
 import { orderedEur } from "../../../../modules/interfacer/vat-treatment"
 
 export async function GET(req: MedusaRequest, res: MedusaResponse) {
@@ -39,9 +40,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   const orders: Record<string, unknown>[] = []
   for (let skip = 0; sold.size; skip += 100) {
     const { data } = await query.graph({ entity: "order", pagination: { skip, take: 100 },
-      fields: ["id", "status", "created_at", "metadata", "summary.*", "items.variant_id", "items.quantity", "payment_collections.payments.captured_at",
-        "payment_collections.payments.canceled_at", "payment_collections.payments.provider_id",
-        "shipping_address.*", "billing_address.*"] })
+      fields: SELLER_ORDER_FIELDS })
     for (const order of data) {
       const ref = order.items?.length === 1 ? sold.get(order.items[0]?.variant_id ?? "") : undefined
       if (!ref) continue
