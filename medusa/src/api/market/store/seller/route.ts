@@ -12,6 +12,7 @@ import { openCasesFor } from "../../../../modules/interfacer/aftersale"
 import { readListingsStock } from "../../../../modules/interfacer/listing-stock"
 import { AUTHORIZATION_DAYS, STRIPE_PROVIDER_ID } from "../../../../modules/interfacer/settlement"
 import { buyerDetails, type AddressRecord } from "../../../../modules/interfacer/business-buyer"
+import { orderedEur } from "../../../../modules/interfacer/vat-treatment"
 
 export async function GET(req: MedusaRequest, res: MedusaResponse) {
   if (!allowMarketStorefront(req, res)) return
@@ -50,13 +51,8 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
       const authorized = !captured && payments.some((p: any) => p?.provider_id === STRIPE_PROVIDER_ID && !p?.canceled_at)
       const authorization = authorized ? { capture_by: new Date(new Date(order.created_at as any).getTime() +
         AUTHORIZATION_DAYS * 86_400_000).toISOString() } : {}
-      // What the buyer paid: the VAT treatment's charged amount (the net under
-      // reverse charge, gui #1008); before it existed, a build's quoted total or
-      // the order summary (Medusa 2.10's graph `total` is not computed here).
-      const vat = ((order as any).metadata?.interfacer_vat ?? null) as { charged_cents?: number } | null
-      const total_eur = typeof vat?.charged_cents === "number" ? vat.charged_cents / 100
-        : typeof ref.total_eur === "number" ? ref.total_eur
-        : Number((order as any).summary?.current_order_total ?? 0)
+      const vat = (order as any).metadata?.interfacer_vat ?? null
+      const total_eur = orderedEur(order as any, ref.total_eur)
       // A stock order is one line of k units; a build carries its quoted pieces.
       const quantity = ref.kind === "stock" ? Number(order.items?.[0]?.quantity ?? 1) : ref.quantity
       orders.push({ id: order.id, status: order.status, created_at: order.created_at, captured,

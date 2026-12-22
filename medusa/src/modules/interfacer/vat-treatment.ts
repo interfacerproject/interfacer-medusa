@@ -75,3 +75,12 @@ export function vatTreatment(input: VatInput): VatTreatment {
   if (!buyerValid) return result("vat_included", "buyer_vies_invalid", true)
   return result("reverse_charge", null, true)
 }
+
+// What the buyer paid for an order, before any refund: the treatment's charged
+// amount; before treatments existed, a build's quoted total or the order as it
+// was placed. Not summary.current_order_total: refunds are already off it.
+export function orderedEur(order: { metadata?: Record<string, any> | null; summary?: Record<string, any> | null }, quoted_eur?: unknown): number {
+  const charged = order.metadata?.interfacer_vat?.charged_cents
+  if (typeof charged === "number") return charged / 100
+  return typeof quoted_eur === "number" ? quoted_eur : Number(order.summary?.original_order_total ?? 0)
+}

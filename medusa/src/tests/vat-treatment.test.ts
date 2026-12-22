@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { netUnitCents, vatTreatment, type VatCheckRecord, type VatInput } from "../modules/interfacer/vat-treatment"
+import { netUnitCents, orderedEur, vatTreatment, type VatCheckRecord, type VatInput } from "../modules/interfacer/vat-treatment"
 
 const SELLER_VAT = "IT12345678901"
 const BUYER_VAT = "DE123456789"
@@ -88,4 +88,13 @@ test("a seller without a VAT registration (or without a profile) charges no VAT"
     assert.equal(t.charged_cents, 3990)
     assert.equal(t.vies, null)
   }
+})
+
+test("what the buyer paid does not shrink when the order is refunded", () => {
+  // Medusa takes refunds off current_order_total; the seller's page subtracts them itself.
+  const refunded = { current_order_total: 0, original_order_total: 64 }
+  assert.equal(orderedEur({ summary: refunded }), 64)
+  assert.equal(orderedEur({ summary: { current_order_total: 25, original_order_total: 30 } }, 30), 30)
+  assert.equal(orderedEur({ metadata: { interfacer_vat: { charged_cents: 5378 } }, summary: refunded }), 53.78)
+  assert.equal(orderedEur({}), 0)
 })
