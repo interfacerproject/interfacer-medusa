@@ -9,7 +9,9 @@ import { zenflowsBody } from "./zenflows-signing"
 
 export type MilestonePayload = {
   target: string // Zenflows GraphQL URL the ids belong to
-  action: "transfer" | "produce"
+  // deliverService: a service sold on its own was performed for the buyer; one
+  // event, nothing created or moved (the "transfer" step and columns record it).
+  action: "transfer" | "produce" | "deliverService"
   provider: string
   receiver: string
   unit: string
@@ -22,6 +24,8 @@ export type MilestonePayload = {
   // Live stock: transfer one unit of this existing seller resource (no create
   // step); the transfer destination carries the marker instead.
   source_resource_id?: string
+  // deliverService: the ResourceSpecification the delivered service conforms to.
+  resource_conforms_to?: string
 }
 export type SyncStep = "process" | "create" | "transfer"
 export type SyncState = {
@@ -88,6 +92,9 @@ const BY_MARKER = `query($m: String!) { economicResources(first: 20, filter: { n
   id note previous { id note action { id } provider { id } receiver { id } outputOf { id }
     resourceInventoriedAs { id } toResourceInventoriedAs { id } resourceQuantity { hasNumericalValue } }
 } } } }`
+const EVENTS_AFTER = `query($after: ID, $first: Int) { economicEvents(first: $first, after: $after) {
+  edges { node { id note action { id } provider { id } receiver { id } resourceConformsTo { id }
+    resourceQuantity { hasNumericalValue } } } pageInfo { hasNextPage endCursor } } }`
 const PROCESSES_AFTER = `query($after: ID, $first: Int) { processes(first: $first, after: $after) {
   edges { node { id note } } pageInfo { hasNextPage endCursor } } }`
 
@@ -108,6 +115,7 @@ function sourceOf(s: SyncState): string | null {
   return s.payload.source_resource_id ?? s.resource_id
 }
 export function nextStep(s: SyncState): SyncStep | null {
+  if (s.payload.action === "deliverService") return s.transfer_event_id ? null : "transfer"
   if (s.payload.action === "produce" && !s.process_id) return "process"
   if (!sourceOf(s)) return "create"
   if (!s.transfer_event_id) return "transfer"
@@ -205,6 +213,11 @@ export async function buildWrite(s: SyncState, step: SyncStep, gql: Gql): Promis
         trackingIdentifier: p.resource_tracking_id },
     } }
   }
+  if (p.action === "deliverService") {
+    if (!p.resource_conforms_to) throw new Error("zenflows_service_spec_required")
+    return { query: TRANSFER, variables: { e: { action: "deliverService", provider: p.provider, receiver: p.receiver,
+      resourceConformsTo: p.resource_conforms_to, resourceQuantity: quantity, hasPointInTime: p.has_point_in_time, note } } }
+  }
   // Our own resources carry the marker and the destination inherits that note;
   // a seller's real resource keeps its note and the destination is marked.
   const e = { action: "transfer", provider: p.provider, receiver: p.receiver,
@@ -236,22 +249,38 @@ function single<T>(candidates: T[]): T | null {
 }
 function same(ok: boolean) { if (!ok) throw new SyncBlocked("zenflows_reconcile_mismatch") }
 
+// Nodes created since shortly before the inflight write whose note carries the
+// marker. Zenflows ids are time-ordered, so the scan starts at that time.
+async function scanSince(s: SyncState, gql: Gql, query: string, field: "processes" | "economicEvents", tag: string) {
+  const matches: any[] = []
+  let after: string | null = zenflowsIdLowerBound(new Date(s.inflight_at!.getTime() - PROCESS_SCAN_MARGIN_MS))
+  for (let page = 0; ; page++) {
+    if (page >= MAX_PROCESS_PAGES) throw new Error(`zenflows_${field === "processes" ? "process" : "event"}_scan_exhausted`)
+    const data = await gql(query, { after, first: 100 })
+    const conn = data?.[field]
+    for (const { node } of conn?.edges ?? []) if (String(node.note ?? "").includes(tag)) matches.push(node)
+    if (!conn?.pageInfo?.hasNextPage) break
+    after = conn.pageInfo.endCursor
+  }
+  return matches
+}
+
 // Returns the checkpoint for the inflight step if Zenflows has it, null if absent.
 async function reconcile(s: SyncState, gql: Gql): Promise<Partial<SyncState> | null> {
   const p = s.payload, tag = tagOf(s.marker)
   if (s.inflight_step === "process") {
-    const matches: string[] = []
-    let after: string | null = zenflowsIdLowerBound(new Date(s.inflight_at!.getTime() - PROCESS_SCAN_MARGIN_MS))
-    for (let page = 0; ; page++) {
-      if (page >= MAX_PROCESS_PAGES) throw new Error("zenflows_process_scan_exhausted")
-      const data = await gql(PROCESSES_AFTER, { after, first: 100 })
-      const conn = data?.processes
-      for (const { node } of conn?.edges ?? []) if (String(node.note ?? "").includes(tag)) matches.push(node.id)
-      if (!conn?.pageInfo?.hasNextPage) break
-      after = conn.pageInfo.endCursor
-    }
-    const id = single(matches)
-    return id ? { process_id: id } : null
+    const id = single(await scanSince(s, gql, PROCESSES_AFTER, "processes", tag))
+    return id ? { process_id: id.id } : null
+  }
+  // A delivered service is an event without a resource: no marker lookup by
+  // resource note, so scan the events created since the write was sent.
+  if (p.action === "deliverService") {
+    const hit = single(await scanSince(s, gql, EVENTS_AFTER, "economicEvents", tag))
+    if (!hit) return null
+    same(hit.action?.id === "deliverService" && hit.provider?.id === p.provider && hit.receiver?.id === p.receiver &&
+      hit.resourceConformsTo?.id === p.resource_conforms_to &&
+      Number(hit.resourceQuantity?.hasNumericalValue) === p.quantity)
+    return { transfer_event_id: hit.id }
   }
   const data = await gql(BY_MARKER, { m: tag })
   const seen = new Map<string, { resource: any; event: any }>()
