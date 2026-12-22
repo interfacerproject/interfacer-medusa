@@ -4,6 +4,8 @@ import { checkoutEvidence, refuse } from "../../modules/interfacer/checkout-guar
 import { canonicalJson } from "../../modules/interfacer/project-resource"
 
 import { checkoutOperationParams } from "../../modules/interfacer/signed-envelope"
+import { verifyVatTreatment } from "../../modules/interfacer/checkout-vat"
+import { toCents } from "../../modules/interfacer/payments"
 import { checkoutSettlement, evidenceSeller, requireMarketPaymentSessions } from "../../modules/interfacer/settlement"
 
 // Always on, including when fixture mode is disabled, and for internal workflow
@@ -11,7 +13,10 @@ import { checkoutSettlement, evidenceSeller, requireMarketPaymentSessions } from
 completeCartWorkflow.hooks.validate(async ({ cart }, { container }) => {
   const evidence = await checkoutEvidence(container, cart)
   if (!evidence) return
-  if (evidence.kind === "build" && Number(cart.total) !== evidence.total) refuse("build_fixed_quote_price_required")
+  // Prices are the VAT treatment's (net under reverse charge, gui #1008),
+  // recomputed from server records; a build's total is its quote's.
+  const vat = await verifyVatTreatment(container, cart as any, evidence)
+  if (evidence.kind === "build" && toCents(cart.total) !== vat.charged_cents) refuse("build_fixed_quote_price_required")
   if (canonicalJson(cart.metadata?.interfacer_purchase) !== canonicalJson(evidence.purchase)) {
     refuse("interfacer_checkout_evidence_required")
   }

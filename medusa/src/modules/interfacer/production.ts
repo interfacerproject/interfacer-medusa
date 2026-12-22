@@ -10,6 +10,8 @@ import { termsHash } from "./matching"
 import { zenflowsConfig } from "./zenflows-event"
 import { readInstance } from "./zenflows-registry"
 import { assertMilestoneAllowed, marketProviderIds } from "./settlement"
+import { buildChargedCents, buildPriceHolds } from "./checkout-vat"
+import { toCents } from "./payments"
 import { enqueueMilestone, resumeMilestone, runZenflowsSyncSafely, withSync, type MilestoneInput } from "./zenflows-outbox"
 
 // Explicit admin/supplier "produced" assertion, not a payment subscriber and not
@@ -21,7 +23,7 @@ export async function produceBuild(container: MedusaContainer, orderId: string, 
   return integration.withProjectionLock("interfacer-build-produce:" + orderId, async () => {
     const query = container.resolve(ContainerRegistrationKeys.QUERY)
     const { data: [order] } = await query.graph({ entity: "order", filters: { id: orderId },
-      fields: ["id", "status", "customer_id", "currency_code", "total", "metadata", "items.*", "items.detail.*",
+      fields: ["id", "status", "customer_id", "currency_code", "total", "summary.*", "metadata", "items.*", "items.detail.*",
         "payment_collections.payments.*"] })
     if (!order) throw new MedusaError(MedusaError.Types.NOT_FOUND, "build_order_not_found")
     if (order.status === "canceled") buildRefuse("interfacer_order_canceled")
@@ -44,15 +46,15 @@ export async function produceBuild(container: MedusaContainer, orderId: string, 
         termsHash(purchase) !== termsHash({ buyer_person_id: identity.person_id,
           identity_link_id: identity.id, acceptance_id: acceptance.id, build: refs }))
       buildRefuse("build_order_evidence_required")
-    if (Number(line.quantity) !== 1 || order.currency_code !== "eur" ||
-        Number(order.total) !== quote.total_price_cents / 100 ||
-        Number(line.unit_price) !== quote.total_price_cents / 100) buildRefuse("build_fixed_quote_price_required")
+    // The quote, or its net under reverse charge (#1008).
+    const charged = buildChargedCents(quote.total_price_cents, order.metadata?.interfacer_vat as any)
+    if (!buildPriceHolds(charged, order, line)) buildRefuse("build_fixed_quote_price_required")
     // Manual upfront payment must actually have been captured, not merely
     // authorized. Native capture remains a financial action with no REA write.
     const payments = order.payment_collections?.flatMap((p: { payments?: { provider_id: string; captured_at?: string; canceled_at?: string; amount: unknown }[] }) => p.payments ?? []) ?? []
     if (payments.length !== 1 || !marketProviderIds().has(payments[0].provider_id) ||
         !payments[0].captured_at || payments[0].canceled_at ||
-        Number(payments[0].amount) !== quote.total_price_cents / 100) buildRefuse("build_upfront_payment_required")
+        toCents(payments[0].amount) !== charged) buildRefuse("build_upfront_payment_required")
     const [previous] = await integration.listReaReceipts({ order_id: orderId })
     if (!previous) await assertMilestoneAllowed(container, orderId, "build")
     // A retry reuses the persisted milestone time, so its payload hashes identically.

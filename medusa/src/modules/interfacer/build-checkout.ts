@@ -31,7 +31,9 @@ export async function buildCheckoutEvidence(container: MedusaContainer, cart: Ch
       offer.medusa_product_id !== item.product_id) buildRefuse("build_quote_swap_forbidden")
   if (Number(item.quantity) !== 1) buildRefuse("build_one_quoted_lot_required")
   const quote = await readBuildQuote(integration, acceptance.quote_id)
-  if (cart.currency_code !== "eur" || Number(item.unit_price) !== quote.total_price_cents / 100 ||
+  // The line price is the quote's, or its net under reverse charge: checked
+  // against the VAT treatment (verifyVatTreatment) on every completion path.
+  if (cart.currency_code !== "eur" ||
       item.adjustments?.some(a => Number(a.amount) !== 0) ||
       item.tax_lines?.some(t => Number(t.rate) !== 0) || cart.shipping_methods?.length)
     buildRefuse("build_fixed_quote_price_required")

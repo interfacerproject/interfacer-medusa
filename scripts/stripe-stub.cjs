@@ -6,11 +6,27 @@
 // with Stripe's own request encoding, idempotency keys and the money rules
 // that matter here. Never a substitute for a run against Stripe's test mode.
 // Test-only helpers live under /__test/. Usage: node scripts/stripe-stub.cjs [port]
+// Also stands in for VIES (gui #1008) under /vies/: a number whose last digit
+// is even is valid, odd is invalid, DE999… is MS_UNAVAILABLE, an odd requester
+// is INVALID_REQUESTER_INFO; POST /__test/vies {down} simulates an outage.
 const http = require("node:http")
 const crypto = require("node:crypto")
 
 const port = Number(process.argv[2] || process.env.STRIPE_STUB_PORT || 12111)
-const db = { customers: {}, payment_intents: {}, charges: {}, refunds: {}, accounts: {}, application_fees: {}, idem: {} }
+const db = { customers: {}, payment_intents: {}, charges: {}, refunds: {}, accounts: {}, application_fees: {}, idem: {},
+  vies: { down: false, calls: [] } }
+
+function vies(body) {
+  const b = JSON.parse(body || "{}")
+  db.vies.calls.push(b)
+  const error = code => [code === "MS_UNAVAILABLE" ? 500 : 400, { actionSucceed: false, errorWrappers: [{ error: code }] }]
+  if (db.vies.down) return error("MS_UNAVAILABLE")
+  const odd = n => Number(String(n).slice(-1)) % 2 === 1
+  if (b.countryCode === "DE" && String(b.vatNumber).startsWith("999")) return error("MS_UNAVAILABLE")
+  if (b.requesterNumber && odd(b.requesterNumber)) return error("INVALID_REQUESTER_INFO")
+  return [200, { countryCode: b.countryCode, vatNumber: b.vatNumber, requestDate: new Date().toISOString(),
+    valid: !odd(b.vatNumber), ...(b.requesterNumber ? { requestIdentifier: "WAPI" + db.vies.calls.length } : {}) }]
+}
 const id = prefix => prefix + "_" + crypto.randomBytes(9).toString("hex")
 const now = () => Math.floor(Date.now() / 1000)
 
@@ -160,6 +176,7 @@ const routes = [
     pi.status = "canceled"
     return pi
   }],
+  ["POST", /^\/__test\/vies$/, b => Object.assign(db.vies, { down: b.down === "true" || b.down === true })],
   ["GET", /^\/__test\/state$/, () => db],
 ]
 
@@ -172,6 +189,7 @@ http.createServer((req, res) => {
       res.writeHead(status, { "content-type": "application/json", "request-id": id("req") })
       res.end(JSON.stringify(payload))
     }
+    if (req.method === "POST" && url.pathname === "/vies/check-vat-number") return send(...vies(body))
     try {
       if (!url.pathname.startsWith("/__test/") && !/^Bearer (sk|rk)_test_/.test(req.headers.authorization ?? ""))
         throw new StripeError(401, "invalid_request_error", "Invalid API Key provided")

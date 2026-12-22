@@ -32,6 +32,7 @@ c = load("store_client", "store-client.py")
 lifecycle = load("server_lifecycle", "server-lifecycle.py")
 
 STUB = "http://127.0.0.1:12111"
+PORT = int(os.environ.get("PROBE_PORT", "9000"))
 SELLER = "01JTESTPERSON00000000000001"
 MAKER = "p4-demo-provider-standard"
 TERMS = {"terms_version": "2026-11", "fee_bps": 800, "fee_fixed_cents": 0}
@@ -119,14 +120,14 @@ def main():
     with socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            sock.bind(("127.0.0.1", 9000))
+            sock.bind(("127.0.0.1", PORT))
         except OSError:
-            raise SystemExit("Port 9000 is in use: stop the other Medusa (npm run dev:down) first")
+            raise SystemExit(f"Port {PORT} is in use: stop the other Medusa (npm run dev:down) first, or set PROBE_PORT")
     env = os.environ.copy()
     env.update(INTERFACER_AUTH_MODE="signed-envelope-local", INTERFACER_DEV_STOREFRONT="true",
                INTERFACER_KEYRING_PATH=str(ROOT / ".tmp/auth-public-keyring.json"), MEDUSA_DISABLE_TELEMETRY="true",
                STRIPE_SECRET_KEY="sk_test_stub", STRIPE_PUBLISHABLE_KEY="pk_test_stub", STRIPE_WEBHOOK_SECRET="whsec_stub",
-               STRIPE_API_BASE=STUB, INTERFACER_GUI_URL="http://localhost:3000",
+               STRIPE_API_BASE=STUB, INTERFACER_GUI_URL="http://localhost:3000", INTERFACER_VIES_URL=STUB + "/vies",
                INTERFACER_PLATFORM_FEE_BPS="800", INTERFACER_PAYOUT_HOLD_DAYS="0", INTERFACER_RETURN_WINDOW_DAYS="14")
     env.pop("INTERFACER_ZENFLOWS_URL", None)
     external = env.get("PAYMENTS_PROBE_DB") == "external"
@@ -150,11 +151,11 @@ def main():
         procs.append(subprocess.Popen(["node", "scripts/stripe-stub.cjs", "12111"], cwd=ROOT, env=env,
                                       stdout=log, stderr=log, start_new_session=True))
         server_log = (ROOT / ".tmp/payments-probe-server.log").open("w")
-        procs.append(subprocess.Popen(["./node_modules/.bin/medusa", "develop", "--host", "127.0.0.1", "--port", "9000", "--no-types"],
+        procs.append(subprocess.Popen(["./node_modules/.bin/medusa", "develop", "--host", "127.0.0.1", "--port", str(PORT), "--no-types"],
                                       cwd=ROOT / "medusa", env=env, stdout=server_log, stderr=server_log, start_new_session=True))
         for _ in range(180):
             try:
-                urllib.request.urlopen("http://127.0.0.1:9000/health", timeout=1).close()
+                urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=1).close()
                 break
             except OSError:
                 time.sleep(1)
@@ -344,9 +345,151 @@ def run(env):
     # Commission on what was not refunded: order3 160 - 40, build 152.
     assert kept == (160 - 40) + 152
     assert sellers == {account: 0 + (1995 - 500) - (160 - 40), maker["account_id"]: 1900 - 152}
+    vat_section()
     print("PASS payments (direct charges): Standard accounts + signed terms, payment on the seller's account with the "
           "commission as application fee, capture at delivery (stock) / at order (build), return/cancellation/partial "
           "refunds with the commission given back, lapsed authorizations; refusals hold", flush=True)
+
+
+TAX_OP = "commerce.seller.tax_profile"
+TAX = "/market/store/seller/tax-profile"
+SELLER_VAT = "IT12345678902"  # even last digit: valid on the VIES stand-in
+
+
+def billing(vat=None, country="de"):
+    """A business buyer's billing address (#961), or a private one."""
+    address = {"first_name": "Local", "last_name": "Demo", "address_1": "Teststrasse 1", "city": "Berlin",
+               "postal_code": "10115", "country_code": country, "metadata": {}}
+    if vat:
+        address.update(company="Demo GmbH", metadata={"vat_number": vat})
+    return address
+
+
+def vat_section():
+    print("10. VAT (gui #1008): the seller signs their VAT registration; reverse charge for an EU business abroad", flush=True)
+    scene = c.bootstrap()
+    vb = StripeBuyer(scene)
+    u1, u2, u3 = scene["products"]
+    refused(lambda: signed(TAX, {"vat_registered": True, "vat_number": SELLER_VAT, "vat_rate_bps": 0}, TAX_OP, SELLER),
+            "vat_rate_invalid")
+    refused(lambda: signed(TAX, {"vat_registered": True, "vat_number": "IT123", "vat_rate_bps": 2200}, TAX_OP, SELLER),
+            "vat_number_invalid")
+    profile = signed(TAX, {"vat_registered": True, "vat_number": SELLER_VAT, "vat_rate_bps": 2200}, TAX_OP, SELLER)["profile"]
+    assert profile["vat_rate_bps"] == 2200 and profile["vies"]["valid"] is True, profile
+
+    def vat(cid):
+        return vb.call("/market/store/vat", {"cartId": cid})
+
+    def line_price(cid):
+        return vb.call(f"/store/carts/{cid}")["cart"]["items"][0]["unit_price"]
+
+    def pay_and_confirm(cid):
+        pi, account = vb.pay(cid)
+        vb.confirm(pi, account)
+        return pi
+
+    def sign_checkout(cid):
+        return vb.call("/dev/store/sign", {"action": "checkout", "cartId": cid})["header"]
+
+    def complete_with(cid, header):
+        return vb.call(f"/store/carts/{cid}/complete?" + urlencode({"fields": c.ORDER_FIELDS}), {}, signature=header)
+
+    print("  a private buyer pays the gross price and sees the VAT included; a forged treatment changes nothing", flush=True)
+    cid = vb.cart()
+    vb.call(f"/store/carts/{cid}/line-items", {"variant_id": u1["variant_id"], "quantity": 1})
+    v = vat(cid)
+    assert v["amount_cents"] == 1995 and v["vat"]["kind"] == "vat_included" and v["vat"]["reason"] == "private_buyer", v
+    assert v["vat"]["vat_cents"] == 360 and v["vat"]["charged_cents"] == 1995 and v["vat"]["rate_bps"] == 2200
+    vb.call(f"/store/carts/{cid}", {"metadata": {"interfacer_vat": {**v["vat"], "kind": "reverse_charge", "charged_cents": 1635}}})
+    pi = pay_and_confirm(cid)
+    assert intent(pi)["amount"] == 1995
+    header = sign_checkout(cid)
+    honest = vat(cid)["vat"]
+    vb.call(f"/store/carts/{cid}", {"metadata": {"interfacer_vat": {**honest, "kind": "reverse_charge", "charged_cents": 1635}}})
+    refused(lambda: complete_with(cid, header), "authorization_denied")
+    order = vb.complete_signed(cid)
+    assert order["metadata"]["interfacer_vat"]["kind"] == "vat_included", order["metadata"]
+
+    print("  a German business, goods shipped to Germany, both numbers valid: net 16.35, commission on what is paid", flush=True)
+    cid = vb.cart()
+    vb.call(f"/store/carts/{cid}", {"billing_address": billing("DE123456784")})
+    vb.call(f"/store/carts/{cid}/line-items", {"variant_id": u2["variant_id"], "quantity": 1})
+    pi, account = vb.pay(cid)
+    assert intent(pi)["amount"] == 1635 and intent(pi)["application_fee_amount"] == 131, intent(pi)
+    vb.confirm(pi, account)
+    order = vb.complete_signed(cid)
+    rc = order["metadata"]["interfacer_vat"]
+    assert rc["kind"] == "reverse_charge" and rc["seller_vat"] == SELLER_VAT and rc["buyer_vat"] == "DE123456784", rc
+    assert rc["charged_cents"] == 1635 and rc["vat_cents"] == 360 and rc["vies"]["request_identifier"].startswith("WAPI"), rc
+    assert order["items"][0]["unit_price"] == 16.35
+
+    print("  the buyer turns private again: back to the gross price", flush=True)
+    cid = vb.cart()
+    vb.call(f"/store/carts/{cid}", {"billing_address": billing("DE123456784")})
+    vb.call(f"/store/carts/{cid}/line-items", {"variant_id": u3["variant_id"], "quantity": 1})
+    assert vat(cid)["vat"]["kind"] == "reverse_charge" and line_price(cid) == 16.35
+    vb.call(f"/store/carts/{cid}", {"billing_address": billing()})
+    v = vat(cid)
+    assert v["vat"]["kind"] == "vat_included" and v["amount_cents"] == 1995 and line_price(cid) == 19.95, v
+
+    print("  after signing: a different shipping country, or a new seller rate, is refused at completion", flush=True)
+    vb.call(f"/store/carts/{cid}", {"billing_address": billing("DE123456784")})
+    pay_and_confirm(cid)
+    header = sign_checkout(cid)
+    vb.call(f"/store/carts/{cid}", {"shipping_address": {**billing(), "country_code": "it", "city": "Roma", "postal_code": "00100"}})
+    refused(lambda: complete_with(cid, header), "interfacer_vat_treatment_changed")
+    vb.call(f"/store/carts/{cid}", {"shipping_address": billing()})
+    header = sign_checkout(cid)
+    signed(TAX, {"vat_registered": True, "vat_number": SELLER_VAT, "vat_rate_bps": 1000}, TAX_OP, SELLER)
+    refused(lambda: complete_with(cid, header), "interfacer_vat_treatment_changed")
+    signed(TAX, {"vat_registered": True, "vat_number": SELLER_VAT, "vat_rate_bps": 2200}, TAX_OP, SELLER)
+
+    print("  goods shipped to Italy for a German business: Italian VAT", flush=True)
+    vb.call(f"/store/carts/{cid}", {"shipping_address": {**billing(), "country_code": "it", "city": "Roma", "postal_code": "00100"}})
+    v = vat(cid)
+    assert v["vat"]["reason"] == "shipping_country" and v["amount_cents"] == 1995, v
+    vb.call(f"/store/carts/{cid}", {"shipping_address": billing()})
+
+    print("  VIES down: the business buyer still buys, at the gross price", flush=True)
+    stub_post("/__test/vies", "down=true")
+    vb.call(f"/store/carts/{cid}", {"billing_address": billing("DE123456786")})
+    v = vat(cid)
+    assert v["vat"]["kind"] == "vat_included" and v["vat"]["reason"] == "vies_unavailable" and v["amount_cents"] == 1995, v
+    pay_and_confirm(cid)
+    order = vb.complete_signed(cid)
+    assert order["metadata"]["interfacer_vat"]["reason"] == "vies_unavailable" and order["items"][0]["unit_price"] == 19.95
+    stub_post("/__test/vies", "down=false")
+
+    print("  the buyer turns private after opening a business payment: the new payment is for 19.95", flush=True)
+    scene2 = c.bootstrap()
+    vb2 = StripeBuyer(scene2)
+    cid2 = vb2.cart()
+    vb2.call(f"/store/carts/{cid2}", {"billing_address": billing("DE123456784")})
+    vb2.call(f"/store/carts/{cid2}/line-items", {"variant_id": scene2["products"][0]["variant_id"], "quantity": 1})
+    first, _ = vb2.pay(cid2)
+    assert intent(first)["amount"] == 1635
+    vb2.call(f"/store/carts/{cid2}", {"billing_address": billing()})
+    second, account2 = vb2.pay(cid2)
+    assert intent(second)["amount"] == 1995 and intent(second)["application_fee_amount"] == 160, intent(second)
+    vb2.confirm(second, account2)
+    assert vb2.complete_signed(cid2)["metadata"]["interfacer_vat"]["charged_cents"] == 1995
+
+    print("  a build for an Italian business from a German maker: the net quote is charged and the maker produces it", flush=True)
+    signed(TAX, {"vat_registered": True, "vat_number": "DE123456788", "vat_rate_bps": 1900}, TAX_OP, MAKER)
+    quote = vb2.call("/market/match", {"designId": "ifdes_p4_organizer"})["matches"][0]["quote"]
+    bid = vb2.cart()
+    italy = {**billing(), "country_code": "it", "city": "Roma", "postal_code": "00100"}
+    vb2.call(f"/store/carts/{bid}", {"shipping_address": italy,
+                                     "billing_address": {**billing("IT12345678904", "it"), "city": "Roma", "postal_code": "00100"}})
+    vb2.signed("/market/build-orders", {"cartId": bid, "quoteId": quote["id"]}, {"action": "build", "cartId": bid, "quoteId": quote["id"]})
+    bpi, bacct = vb2.pay(bid)
+    assert intent(bpi)["amount"] == 1597, intent(bpi)  # 19.00 / 1.19
+    vb2.confirm(bpi, bacct)
+    border = vb2.complete_signed(bid)
+    assert border["metadata"]["interfacer_vat"]["kind"] == "reverse_charge"
+    assert vb2.capture(border)["captured"] is True
+    produced = vb2.signed(f"/market/build-orders/{border['id']}/produce", {}, {"action": "produce", "orderId": border["id"]})
+    assert produced["receipt"]["action"] == "produce"
 
 
 if __name__ == "__main__":
