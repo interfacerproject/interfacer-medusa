@@ -2,7 +2,8 @@
 //
 // Who may do what (each step is a signed operation of that person):
 // - buyer:  open a case (cancellation before the milestone, return within the
-//           return window after it), withdraw their own open case.
+//           return window after it; a service sold on its own has no return),
+//           withdraw their own open case.
 // - seller: accept or reject a case; confirm a returned item arrived and
 //           refund it (full or partial); refund an order of theirs at will.
 // The physical-return fact (returned_at, signed by the seller) and the
@@ -56,6 +57,7 @@ export type OrderFacts = {
   refunded_cents: number
   milestone_at: Date | null // delivered (stock) / produced and handed over (build)
   open_case: boolean
+  service: boolean // a delivered service sold on its own: nothing the buyer could send back
 }
 
 // Whether the buyer may open a case of this kind now; a reason when not.
@@ -67,6 +69,7 @@ export function caseEligibility(kind: CaseKind, facts: OrderFacts, return_window
   if (facts.open_case) return { ok: false, reason: "aftersale_case_open" }
   if (kind === "cancellation" && facts.milestone_at) return { ok: false, reason: "cancellation_after_handover" }
   if (kind === "return") {
+    if (facts.service) return { ok: false, reason: "return_not_for_services" }
     if (!facts.milestone_at) return { ok: false, reason: "return_before_handover" }
     if (now > addDays(facts.milestone_at, return_window_days)) return { ok: false, reason: "return_window_closed" }
   }
@@ -126,6 +129,7 @@ async function factsOf(container: MedusaContainer, order: PaidOrder) {
       refunded_cents: refundedCents(payment),
       milestone_at: receipt ? new Date(receipt.has_point_in_time) : null,
       open_case: cases.some(c => OPEN_STATUSES.includes(c.status as CaseStatus)),
+      service: receipt?.action === "deliverService",
     } satisfies OrderFacts,
   }
 }

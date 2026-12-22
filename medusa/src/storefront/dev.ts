@@ -12,6 +12,7 @@ import { INTERFACER_MODULE } from "../modules/interfacer"
 import type InterfacerService from "../modules/interfacer/service"
 import { readBuildQuote } from "../modules/interfacer/build-purchase"
 import { LIVE_POLICY } from "../modules/interfacer/live-listing"
+import { SERVICE_POLICY } from "../modules/interfacer/service-listing"
 import { commerceAudience, pilotMode } from "../modules/interfacer/deployment"
 import { commerceContext } from "../modules/interfacer/commerce-context"
 import { checkoutSettlement, evidenceSeller } from "../modules/interfacer/settlement"
@@ -25,7 +26,7 @@ export type Demo = {
   label: string; run: string; live?: boolean; email: string; password: string; buyer_person_id: string
   customer_id: string; context: { publishable_key: string; region_id: string; sales_channel_id: string; audience?: string }
   products: { product_id: string; variant_id: string; listing_id: string; resource_id: string; dpp_id: string;
-    seller_person_id?: string }[]
+    seller_person_id?: string; offer?: "product" | "service" }[]
 }
 export function demo(): Demo { return JSON.parse(readFileSync(DEMO_FILE, "utf8")) }
 // A pilot has no scene file: its context comes from the database, plus the
@@ -58,14 +59,17 @@ export function allowStorefront(req: MedusaRequest, res: MedusaResponse): boolea
   res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
   return true
 }
-// Live listings of real sellers (Zenflows-verified at creation).
+// Live listings of real sellers (Zenflows-verified at creation): units of
+// products, and services sold on their own (offer tells them apart).
 export async function liveProducts(req: MedusaRequest): Promise<Demo["products"]> {
   const integration = req.scope.resolve<InterfacerService>(INTERFACER_MODULE)
   const products: Demo["products"] = []
   for (let skip = 0; ; skip += 100) {
-    const page = await integration.listListingBindings({ policy_version: LIVE_POLICY }, { skip, take: 100, order: { id: "ASC" } })
+    const page = await integration.listListingBindings({ policy_version: [LIVE_POLICY, SERVICE_POLICY] },
+      { skip, take: 100, order: { id: "ASC" } })
     products.push(...page.map(b => ({ product_id: b.medusa_product_id, variant_id: b.medusa_variant_id, listing_id: b.id,
-      resource_id: b.catalog_resource_id, dpp_id: b.source_dpp_id, seller_person_id: b.seller_agent_id })))
+      resource_id: b.catalog_resource_id, dpp_id: b.source_dpp_id, seller_person_id: b.seller_agent_id,
+      offer: b.policy_version === SERVICE_POLICY ? "service" as const : "product" as const })))
     if (page.length < 100) break
   }
   return products
@@ -81,10 +85,10 @@ export async function publicScene(req: MedusaRequest) {
 export function publicPayments() {
   const s = paymentSettings()
   // Stripe: direct charges on the seller's account (Stripe.js needs that account
-  // id, which the payment route returns); stock is charged at delivery.
+  // id, which the payment route returns); products are charged at delivery.
   return { provider: s.provider, provider_id: s.provider_id, terms: s.terms,
     return_window_days: s.return_window_days, ...(s.stripe ? { charges: "direct", capture: { stock: "delivery",
-      build: "order" }, authorization_days: 7 } : {}),
+      build: "order", service: "order" }, authorization_days: 7 } : {}),
     ...(s.stripe ? { publishable_key: s.stripe.publishable_key,
       live: s.stripe.publishable_key.startsWith("pk_live_") } : {}) }
 }

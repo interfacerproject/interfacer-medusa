@@ -182,7 +182,7 @@ def run(env):
     config = c.request("/market/store/config")
     pay = config["payments"]
     assert pay["provider"] == "stripe" and pay["provider_id"] == "pp_stripe_stripe", pay
-    assert pay["charges"] == "direct" and pay["capture"] == {"stock": "delivery", "build": "order"}
+    assert pay["charges"] == "direct" and pay["capture"] == {"stock": "delivery", "build": "order", "service": "order"}
     assert pay["publishable_key"] == "pk_test_stub" and pay["terms"] == TERMS
     assert "secret" not in json.dumps(pay).lower()
     buyer = StripeBuyer(scene)

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { buildChargedCents, buildPriceHolds, checkExpired, linePriceUpdate } from "../modules/interfacer/checkout-vat"
+import { buildChargedCents, buildPriceHolds, checkExpired, linePriceUpdate, soldAsGoods } from "../modules/interfacer/checkout-vat"
 import { checkoutOperationParams } from "../modules/interfacer/signed-envelope"
 import { canonicalOperation } from "../modules/interfacer/envelope-canonical"
 import { vatTreatment, type VatInput } from "../modules/interfacer/vat-treatment"
@@ -69,4 +69,14 @@ test("a VIES answer used for reverse charge expires: at completion, after the au
   assert.equal(checkExpired("2026-12-22T00:00:01.000Z", now), false)
   assert.equal(checkExpired("2026-12-21T23:59:59.000Z", now), true) // older than 8 days
   assert.equal(checkExpired(null, now), false)
+})
+
+test("only a cart of services alone escapes the shipping rule of goods", () => {
+  const service = { binding: { policy_version: "zenflows-service-v1" } }, product = { binding: { policy_version: "zenflows-live-v1" } }
+  assert.equal(soldAsGoods({ kind: "stock", lines: [service] }), false)
+  assert.equal(soldAsGoods({ kind: "stock", lines: [product] }), true)
+  // One decision for the whole cart: with goods in it, the goods rule holds.
+  assert.equal(soldAsGoods({ kind: "stock", lines: [service, product] }), true)
+  // The build of a design delivers goods.
+  assert.equal(soldAsGoods({ kind: "build" }), true)
 })

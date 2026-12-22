@@ -11,6 +11,7 @@ import { updateInventoryLevelsWorkflow } from "@medusajs/medusa/core-flows"
 import { seedCommerce } from "./commerce-context"
 import { requireCommerceMode } from "./deployment"
 import { LIVE_POLICY } from "./live-listing"
+import { isServiceListing, requireServiceSeller } from "./service-listing"
 import { readResource } from "./zenflows-registry"
 import { INTERFACER_MODULE } from "./index"
 import type InterfacerService from "./service"
@@ -72,7 +73,13 @@ export async function pendingTransfers(integration: InterfacerService, resourceI
 // What the seller can still sell of a LIVE listing's resource: its Zenflows
 // on-hand minus what Medusa has already promised or handed over. Fixture
 // listings have no ledger to bound them: only MAX_AVAILABLE applies.
+// A service listing has no units on hand: its bookings are bounded only by
+// what the seller opens (MAX_AVAILABLE), while they are still accountable.
 export async function sellableOnhand(container: MedusaContainer, binding: Binding, exceptOrderId?: string) {
+  if (isServiceListing(binding)) {
+    await requireServiceSeller(binding)
+    return null
+  }
   if (binding.policy_version !== LIVE_POLICY) return null
   const resource = await readResource(binding.catalog_resource_id)
   if (!resource) refuse("listing_resource_unavailable")

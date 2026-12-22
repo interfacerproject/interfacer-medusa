@@ -1,6 +1,7 @@
 // The buyer's signed capture step, right after the order is placed, over the
-// native capturePaymentWorkflow. Test provider and Stripe builds: captured now.
-// Stripe stock orders: only authorized here, captured at the signed delivery.
+// native capturePaymentWorkflow. Test provider, Stripe builds and services sold
+// on their own: captured now. Stripe products: only authorized here, captured
+// at the signed delivery.
 import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { allowMarketStorefront } from "../../../market-guard"
 import { buyerScene, demoOrder, strictBody } from "../../../../storefront/dev"

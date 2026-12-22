@@ -15,6 +15,7 @@ import { evidenceSeller } from "./settlement"
 import { currentTaxProfile } from "./seller-tax"
 import { checkRecord, freshVatCheck } from "./vies"
 import { canonicalJson } from "./project-resource"
+import { isServiceListing } from "./service-listing"
 import { toCents } from "./payments"
 import { vatTreatment, type VatCheckRecord, type VatTreatment } from "./vat-treatment"
 
@@ -61,15 +62,24 @@ async function grossUnitCents(container: MedusaContainer, evidence: Evidence): P
   return out
 }
 
+// Goods follow the shipping country; a service sold on its own to a business is
+// taxed where the buyer is established (Directive 2006/112/EC Art. 44),
+// wherever it is performed. One decision per cart: with goods in it, goods.
+export function soldAsGoods(evidence: { kind: "build" } |
+  { kind: "stock"; lines: { binding: { policy_version: string } }[] }): boolean {
+  return evidence.kind === "build" || evidence.lines.some(l => !isServiceListing(l.binding))
+}
+
 type Checks = { seller: VatCheckRecord | null; buyer: VatCheckRecord | null }
 
 function combine(evidence: Evidence, cart: VatCart, gross: Map<string, number>,
   profile: Awaited<ReturnType<typeof currentTaxProfile>>, checks: Checks): CartVat {
   const business = readBusinessBuyer(cart.billing_address)
   if ("problem" in business) refuse(business.problem)
+  const goods = soldAsGoods(evidence)
   const per = evidence.lines.map(({ item }) => ({ variant_id: String(item.variant_id), t: vatTreatment({
     profile, buyer_vat: business.buyer?.vat_number ?? null, shipping_country: cart.shipping_address?.country_code ?? null,
-    goods: true, seller_check: checks.seller, buyer_check: checks.buyer,
+    goods, seller_check: checks.seller, buyer_check: checks.buyer,
     gross_unit_cents: gross.get(String(item.variant_id))!, quantity: Number(item.quantity) }) }))
   const first = per[0].t
   const sum = (k: "gross_cents" | "net_cents" | "vat_cents" | "charged_cents") => per.reduce((s, p) => s + p.t[k], 0)
