@@ -49,6 +49,23 @@ def references(q):
         "quote_hash": q["quote_hash"], "origin_dpp_id": q["origin_dpp_id"], "quantity": q["quantity"]}
 
 
+def business_buyer(address_id):
+    # What the server signs for the billing address (gui #961): null for a
+    # private buyer. The probes' business buyers type well-formed details.
+    found = rows("cart_address", "id", address_id) if address_id else []
+    if not found:
+        return None
+    a = found[0]
+    text = lambda v: v.strip() if isinstance(v, str) else ""
+    vat = text((a.get("metadata") or {}).get("vat_number"))
+    if not text(a.get("company")) and not vat:
+        return None
+    return {"company": text(a.get("company")), "vat_number": vat, "first_name": text(a.get("first_name")),
+        "last_name": text(a.get("last_name")), "address_1": text(a.get("address_1")),
+        "postal_code": text(a.get("postal_code")), "city": text(a.get("city")),
+        "country_code": text(a.get("country_code")).lower()}
+
+
 def checkout_params(cid):
     cart = rows("cart", "id", cid)[0]
     lines = rows("cart_line_item", "cart_id", cid)
@@ -71,20 +88,24 @@ def checkout_params(cid):
         purchase["listings"] = listings
     items = [{"variant_id": i["variant_id"], "quantity": i["quantity"], "unit_price": i["unit_price"]} for i in lines]
     items.sort(key=lambda i: i["variant_id"])
-    return {"cart_id": cid, "currency_code": cart["currency_code"], "purchase": purchase, "items": items}, identity["person_id"]
+    return {"cart_id": cid, "currency_code": cart["currency_code"], "purchase": purchase,
+        "business": business_buyer(cart.get("billing_address_id")),
+        "vat": (cart.get("metadata") or {}).get("interfacer_vat"), "items": items}, identity["person_id"]
 
 
 def operation(path, body):
     path = path.split("?")[0]
     if path == "/dev/interfacer/listings" and isinstance(body, dict) and body.get("resource") and body.get("dpp"):
         return "commerce.listing.create", {"resource": body["resource"], "dpp": body["dpp"]}, body.get("actingPersonId", SELLER)
-    match = re.fullmatch(r"/dev/interfacer/listings/([^/]+)/(publish|checkout)", path)
+    match = re.fullmatch(r"/dev/interfacer/listings/([^/]+)/(publish|checkout|stock)", path)
     if match:
         lid, action = match.groups()
         bindings = rows("interfacer_listing_binding", "id", lid)
         person = bindings[0]["seller_agent_id"] if bindings else SELLER
         if action == "publish":
             return "commerce.listing.publish", {"listing_id": lid, "priceEUR": body.get("priceEUR")}, person
+        if action == "stock":
+            return "commerce.listing.stock", {"listing_id": lid, "available": body.get("available")}, person
         return "commerce.listing.checkout.setup", {"listing_id": lid}, person
     if path == "/dev/interfacer/build-orders" and body.get("cartId") and body.get("quoteId"):
         cart = rows("cart", "id", body["cartId"])

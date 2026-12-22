@@ -11,8 +11,8 @@ if docker inspect "$INTERFACER_DB_CONTAINER" >/dev/null 2>&1; then
 fi
 mkdir -p .tmp
 # Each harness stops its own PID sessions and this DB, even when it fails.
-for suite in test test:http test:p1 test:p2 test:p3 test:p4 test:p5 test:p6a test:p6b; do
+for suite in test test:http test:p1 test:p2 test:stock test:p3 test:p4 test:p5 test:p6a test:p6b; do
   echo "=== $suite ==="
   npm run "$suite" 2>&1 | tee ".tmp/all-${suite//:/-}.log"
 done
-echo "ALL HARNESS SUITES PASSED (9/9); no owned server or database left running."
+echo "ALL HARNESS SUITES PASSED (10/10); no owned server or database left running."

@@ -2,9 +2,12 @@ import type { MedusaContainer } from "@medusajs/framework/types"
 import { MedusaError } from "@medusajs/framework/utils"
 import { INTERFACER_MODULE } from "./index"
 import type InterfacerService from "./service"
-import { requireLocalCommerce } from "./commerce-context"
+import { requireCommerceMode } from "./deployment"
 import { formBuildQuote, matchServices, parseDesign, parseService, priceCents, termsHash } from "./matching"
 import { designs, services } from "./matching-fixtures"
+import { catalogEntryToService, listLiveCatalog } from "./catalog"
+import { liveMode } from "./zenflows-registry"
+import { listedForDesign } from "./build-listing"
 
 const LOCK = "interfacer-build-matching-v1"
 async function all<T>(list: (skip: number) => Promise<T[]>): Promise<T[]> {
@@ -15,7 +18,10 @@ async function all<T>(list: (skip: number) => Promise<T[]>): Promise<T[]> {
     if (page.length < 100) return rows
   }
 }
+// Live mode: ONLY registered Zenflows resources (revalidated now). Standalone:
+// the synthetic seeds of the historical harness.
 export async function listDesigns(integration: InterfacerService) {
+  if (liveMode()) return (await listLiveCatalog(integration)).designs
   return (await all(skip => integration.listDesigns({}, { skip, take: 100, order: { id: "ASC" } }))).map(parseDesign)
 }
 function serviceData(row: Awaited<ReturnType<InterfacerService["listServices"]>>[number]) {
@@ -23,11 +29,36 @@ function serviceData(row: Awaited<ReturnType<InterfacerService["listServices"]>>
     per_unit_price_eur: row.per_unit_price_cents / 100 })
 }
 export async function listServices(integration: InterfacerService) {
+  if (liveMode()) return (await listLiveCatalog(integration)).services
   return (await all(skip => integration.listServices({}, { skip, take: 100, order: { id: "ASC" } }))).map(serviceData)
 }
 
+// The design to match plus candidate services. Live: only services whose owner
+// listed this design, at the listed price; listed services that were excluded
+// (resource gone, owner changed) are reported as rejections, never quoted.
+async function matchSource(integration: InterfacerService, designId: string) {
+  if (liveMode()) {
+    const catalog = await listLiveCatalog(integration)
+    const design = catalog.designs.find(d => d.id === designId)
+    if (!design) {
+      const excluded = catalog.excluded.find(e => e.kind === "design" && e.resource_id === designId)
+      if (excluded) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, excluded.reason)
+      throw new MedusaError(MedusaError.Types.NOT_FOUND, "design_not_found")
+    }
+    const { candidates, listedIds } = await listedForDesign(integration, designId, catalog.services)
+    const excluded = catalog.excluded.filter(e => e.kind === "service" && listedIds.has(e.resource_id))
+      .map(e => ({ service: catalogEntryToService(e.entry), reason: e.reason }))
+    return { design, services: candidates.map(c => c.service), excluded,
+      leadDays: new Map(candidates.map(c => [c.service.id, c.lead_days])) }
+  }
+  const [row] = await integration.listDesigns({ id: designId })
+  if (!row) throw new MedusaError(MedusaError.Types.NOT_FOUND, "design_not_found")
+  return { design: parseDesign(row), services: await listServices(integration), excluded: [],
+    leadDays: new Map<string, number>() }
+}
+
 export async function seedMatching(container: MedusaContainer) {
-  requireLocalCommerce()
+  requireCommerceMode()
   const integration = container.resolve<InterfacerService>(INTERFACER_MODULE)
   return integration.withProjectionLock(LOCK, async () => {
     for (const input of designs) {
@@ -53,13 +84,11 @@ export async function seedMatching(container: MedusaContainer) {
 }
 
 export async function matchDesign(container: MedusaContainer, designId: string) {
-  requireLocalCommerce()
+  requireCommerceMode()
   const integration = container.resolve<InterfacerService>(INTERFACER_MODULE)
   return integration.withProjectionLock(LOCK, async () => {
-    const [row] = await integration.listDesigns({ id: designId })
-    if (!row) throw new MedusaError(MedusaError.Types.NOT_FOUND, "design_not_found")
-    const design = parseDesign(row)
-    const result = matchServices(design, await listServices(integration))
+    const { design, services, excluded, leadDays } = await matchSource(integration, designId)
+    const result = matchServices(design, services)
     const matches = []
     for (const service of result.matches) {
       const terms = formBuildQuote(design, service)
@@ -69,8 +98,8 @@ export async function matchDesign(container: MedusaContainer, designId: string) 
         throw new Error("quote_integrity_failure")
       }
       const quote = previous ?? await integration.createBuildQuotes(terms)
-      matches.push({ service, quote })
+      matches.push({ service, quote, listing: { lead_days: leadDays.get(service.id) ?? null } })
     }
-    return { matches, rejected: result.rejected }
+    return { matches, rejected: [...result.rejected, ...excluded] }
   })
 }
