@@ -5,7 +5,7 @@ import {
 } from "../modules/interfacer/payments"
 import { caseEligibility, nextCaseStatus, type OrderFacts } from "../modules/interfacer/aftersale"
 import { connectStatus, createConnectAccount, setStripeApiForTests, stripeOptions } from "../modules/interfacer/stripe-connect"
-import { verifyStripePayment } from "../modules/interfacer/settlement"
+import { chargedWhen, verifyStripePayment } from "../modules/interfacer/settlement"
 import DirectProvider, { sessionStatus, toMinor } from "../modules/stripe-payment/service"
 import { BigNumber } from "@medusajs/framework/utils"
 
@@ -89,6 +89,13 @@ test("a service sold on its own can be cancelled before delivery, never returned
   assert.deepEqual(caseEligibility("cancellation", facts({ service: true, captured: false }), 14, now), { ok: true })
   assert.deepEqual(caseEligibility("return", facts({ service: true, milestone_at: delivered }), 14, now),
     { ok: false, reason: "return_not_for_services" })
+})
+
+test("a booking and a build are charged with the order; a product when the seller delivers it", () => {
+  // Both can take longer than the 7 days an authorization lasts.
+  assert.equal(chargedWhen({ kind: "stock", service: true }), "order")
+  assert.equal(chargedWhen({ kind: "build", service: false }), "order")
+  assert.equal(chargedWhen({ kind: "stock", service: false }), "delivery")
 })
 
 test("case lifecycle: only the listed transitions exist", () => {

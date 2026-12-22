@@ -1,6 +1,6 @@
 // Money around an order, with Stripe Connect DIRECT CHARGES: who the seller
 // is, their Stripe account and the commission terms they signed, the payment
-// session on their account, capture at delivery, and lapsed authorizations.
+// session on their account, when it is captured, and lapsed authorizations.
 //
 // Invariants:
 // - A Stripe order carries the settlement terms it was bought under
@@ -9,8 +9,9 @@
 // - Its PaymentIntent lives on exactly that seller's account, for exactly the
 //   cart total, with exactly the commission of those terms as application
 //   fee, manual capture: checked on Stripe before the cart is completed.
-// - Stock: captured at the signed delivery. Build: captured once the order
-//   exists (it can take longer than an authorization lasts).
+// - Product: captured at the signed delivery. Build, and service sold on its
+//   own: captured once the order exists (building it, or the day booked, can be
+//   further away than an authorization lasts); a cancellation refunds it.
 import type { MedusaContainer } from "@medusajs/framework/types"
 import { ContainerRegistrationKeys, MedusaError, Modules } from "@medusajs/framework/utils"
 import {
@@ -26,6 +27,7 @@ import { connectStatus, createConnectAccount, onboardingLink, STRIPE_DASHBOARD_U
 import { verifyCommerceOperation } from "./zenflows-person"
 import { requireCommerceMode } from "./deployment"
 import { applyVatTreatment } from "./checkout-vat"
+import { isServiceListing } from "./service-listing"
 import { checkoutEvidence, type CheckoutCart } from "./checkout-guard"
 
 export function refuse(reason: string): never {
@@ -298,16 +300,16 @@ export function refundedCents(payment: Payment): number {
 // The seller of a marketplace order: the listing's seller (stock) or the
 // quote's provider (build). Throws when the order is not a marketplace order.
 export async function sellerOfOrder(container: MedusaContainer, order: PaidOrder): Promise<{
-  seller_person_id: string; kind: "stock" | "build" }> {
+  seller_person_id: string; kind: "stock" | "build"; service: boolean }> {
   if (order.items?.length !== 1) refuse("interfacer_single_resource_order_required")
   const variant = order.items[0].variant_id ?? ""
   const integration = integrationOf(container)
   const [binding] = await integration.listListingBindings({ medusa_variant_id: variant })
-  if (binding) return { seller_person_id: binding.seller_agent_id, kind: "stock" }
+  if (binding) return { seller_person_id: binding.seller_agent_id, kind: "stock", service: isServiceListing(binding) }
   const [offer] = await integration.listBuildOffers({ medusa_variant_id: variant })
   if (!offer) refuse("marketplace_order_required")
   const quote = await readBuildQuote(integration, offer.quote_id)
-  return { seller_person_id: quote.provider_person_id, kind: "build" }
+  return { seller_person_id: quote.provider_person_id, kind: "build", service: false }
 }
 
 export async function buyerOfOrder(container: MedusaContainer, order: PaidOrder): Promise<string> {
@@ -335,21 +337,28 @@ async function captureOrderPayment(container: MedusaContainer, orderId: string) 
   }
 }
 
-// When the buyer's capture step runs: builds are captured now (production can
-// outlast an authorization); Stripe stock orders wait for the delivery.
+// When the buyer pays for real: a build or a booked service with the order (an
+// authorization lasts 7 days, they may not be done by then); a product when the
+// seller delivers it.
+export function chargedWhen(sale: { kind: "stock" | "build"; service: boolean }): "order" | "delivery" {
+  return sale.kind === "build" || sale.service ? "order" : "delivery"
+}
+
+// When the buyer's capture step runs. The test provider captures everything now.
 export async function captureAtCheckout(container: MedusaContainer, orderId: string): Promise<boolean> {
   const order = await readPaidOrder(container, orderId)
   const payment = orderPayment(order)
   if (!marketProviderIds().has(payment.provider_id) || payment.canceled_at) refuse("demo_manual_payment_required")
-  if (isStripePayment(payment) && (await sellerOfOrder(container, order)).kind === "stock") return false
+  if (isStripePayment(payment) && chargedWhen(await sellerOfOrder(container, order)) === "delivery") return false
   await settlementLock(container, orderId, () => captureOrderPayment(container, orderId))
   return true
 }
 
 // Before a delivery/production milestone. A pending cancellation request must
 // be answered first (accepting it cancels the order). Stock with Stripe: the
-// payment is captured here, as the seller hands the item over; anything else
-// must already be captured.
+// payment is captured here, as the seller hands the item over (a service is
+// already captured, unless the buyer's capture step never ran); a build must
+// already be captured.
 export async function assertMilestoneAllowed(container: MedusaContainer, orderId: string, kind: "stock" | "build") {
   await settlementLock(container, orderId, async () => {
     const open = await integrationOf(container).listAfterSaleCases({ order_id: orderId, kind: "cancellation",
@@ -365,7 +374,7 @@ export async function assertMilestoneAllowed(container: MedusaContainer, orderId
 
 // ---- lapsed authorizations (job) ----
 
-// A Stripe stock order not delivered within the authorization's lifetime: once
+// A Stripe stock order not captured within the authorization's lifetime: once
 // Stripe has released the money, the order is canceled natively (its unit is
 // for sale again) and any open request on it is closed.
 export async function cancelLapsedAuthorizations(container: MedusaContainer, now = new Date()) {

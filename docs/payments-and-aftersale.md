@@ -41,8 +41,10 @@ buyer ──card──▶ seller's own Stripe account ──payout──▶ sell
     an uncaptured authorization after **7 days**: an order not delivered by
     then is canceled automatically and its unit is for sale again. The seller
     sees the "deliver by" date.
-  - **Builds: captured as soon as the order exists** (production may take
-    longer than an authorization lasts).
+  - **Builds and services sold on their own: captured as soon as the order
+    exists** (production, or the day booked, may be further away than an
+    authorization lasts). A cancellation before the milestone refunds them in
+    full.
 - **Refunds give the commission back** in proportion (`refund_application_fee`):
   a full refund returns all of it, a 5.00 refund on a 19.95 sale 0.40 of the
   1.60. The refund is made on the seller's account (their balance pays it).
@@ -66,9 +68,9 @@ that person is the order's buyer or seller.
 | Step | Who | Signed op and params | Effect |
 |---|---|---|---|
 | Ask to cancel | buyer | `commerce.order.case.open` `{order_id, kind: "cancellation", reason}` | only before the milestone; the seller must answer before delivering (`aftersale_cancellation_pending`) |
-| Ask to return | buyer | same, `kind: "return"` | only after the milestone, within `INTERFACER_RETURN_WINDOW_DAYS` (default 14) |
+| Ask to return | buyer | same, `kind: "return"` | only after the milestone, within `INTERFACER_RETURN_WINDOW_DAYS` (default 14); never for a service sold on its own (`return_not_for_services`): the seller can still refund it |
 | Withdraw | buyer | `commerce.order.case.withdraw` `{order_id, case_id}` | while requested (or an accepted return) |
-| Accept / decline | seller | `commerce.order.case.respond` `{order_id, case_id, decision, note}` | declining needs a note. **Accepting a cancellation cancels the order natively** (the unit is for sale again): a product's authorization is released (nothing was charged), a build is refunded in full |
+| Accept / decline | seller | `commerce.order.case.respond` `{order_id, case_id, decision, note}` | declining needs a note. **Accepting a cancellation cancels the order natively** (the unit is for sale again): a product's authorization is released (nothing was charged), a build or a service is refunded in full |
 | Item received back | seller | `commerce.order.case.returned` `{order_id, case_id, refund_cents, note}` | the physical-return fact (`returned_at`) and the refund; a partial refund needs a note |
 | Refund | seller | `commerce.order.refund` `{order_id, amount_cents, reason}` | a goodwill/partial refund of a charged order |
 
@@ -89,7 +91,7 @@ session; writes carry the person's signature (the body is the signed params).
 | `POST /market/store/payment` `{cartId}` | the buyer's session: `{client_secret, stripe_account, amount_cents, vat}`; Stripe.js is initialized with `stripe_account` |
 | `POST /market/store/vat` `{cartId}` | applies the cart's VAT treatment (see below) and returns `{vat, amount_cents}`; any provider |
 | `GET`/`POST /market/store/seller/tax-profile` | the seller's VAT profile; `POST` = `commerce.seller.tax_profile` `{vat_registered, vat_number, vat_rate_bps}` |
-| `POST /market/store/capture` | the buyer's signed capture step: builds are captured, products answer `{captured: false, capture_at: "delivery"}` |
+| `POST /market/store/capture` | the buyer's signed capture step: builds and services are captured, products answer `{captured: false, capture_at: "delivery"}` |
 | `GET /market/store/payouts` | the seller's account status (live from Stripe), the terms in force and signed, `dashboard_url` |
 | `POST /market/store/payouts/onboard` | `commerce.payouts.onboard`: creates the Standard account once, returns a fresh onboarding link until it can take payments |
 | `GET /market/orders/:id/aftersale` | cases, refunds, `captured`, what the caller may do now |

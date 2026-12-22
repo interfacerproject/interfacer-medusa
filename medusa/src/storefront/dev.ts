@@ -85,10 +85,10 @@ export async function publicScene(req: MedusaRequest) {
 export function publicPayments() {
   const s = paymentSettings()
   // Stripe: direct charges on the seller's account (Stripe.js needs that account
-  // id, which the payment route returns); stock is charged at delivery.
+  // id, which the payment route returns); products are charged at delivery.
   return { provider: s.provider, provider_id: s.provider_id, terms: s.terms,
     return_window_days: s.return_window_days, ...(s.stripe ? { charges: "direct", capture: { stock: "delivery",
-      build: "order" }, authorization_days: 7 } : {}),
+      build: "order", service: "order" }, authorization_days: 7 } : {}),
     ...(s.stripe ? { publishable_key: s.stripe.publishable_key,
       live: s.stripe.publishable_key.startsWith("pk_live_") } : {}) }
 }
