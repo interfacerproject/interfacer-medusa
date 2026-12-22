@@ -178,6 +178,16 @@ export function buildChargedCents(quote_cents: number,
   return vat.charged_cents
 }
 
+// A build order still is the one that was placed: one line, in euro, at the
+// charged price. Compared with the total as ordered: Medusa takes refunds off
+// order.total, and a partly refunded build is still handed over.
+export function buildPriceHolds(charged: number | null,
+  order: { currency_code?: string; total?: unknown; summary?: Record<string, any> | null },
+  line: { quantity?: unknown; unit_price?: unknown }): boolean {
+  return charged !== null && Number(line.quantity) === 1 && order.currency_code === "eur" &&
+    toCents(order.summary?.original_order_total ?? order.total) === charged && toCents(line.unit_price) === charged
+}
+
 // A VIES answer may back a reverse charge until the authorization window has
 // passed (reuse window 24 h + 7 days of authorization = 8 days).
 const CHECK_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000

@@ -10,7 +10,7 @@ import { termsHash } from "./matching"
 import { zenflowsConfig } from "./zenflows-event"
 import { readInstance } from "./zenflows-registry"
 import { assertMilestoneAllowed, marketProviderIds } from "./settlement"
-import { buildChargedCents } from "./checkout-vat"
+import { buildChargedCents, buildPriceHolds } from "./checkout-vat"
 import { toCents } from "./payments"
 import { enqueueMilestone, resumeMilestone, runZenflowsSyncSafely, withSync, type MilestoneInput } from "./zenflows-outbox"
 
@@ -23,7 +23,7 @@ export async function produceBuild(container: MedusaContainer, orderId: string, 
   return integration.withProjectionLock("interfacer-build-produce:" + orderId, async () => {
     const query = container.resolve(ContainerRegistrationKeys.QUERY)
     const { data: [order] } = await query.graph({ entity: "order", filters: { id: orderId },
-      fields: ["id", "status", "customer_id", "currency_code", "total", "metadata", "items.*", "items.detail.*",
+      fields: ["id", "status", "customer_id", "currency_code", "total", "summary.*", "metadata", "items.*", "items.detail.*",
         "payment_collections.payments.*"] })
     if (!order) throw new MedusaError(MedusaError.Types.NOT_FOUND, "build_order_not_found")
     if (order.status === "canceled") buildRefuse("interfacer_order_canceled")
@@ -48,8 +48,7 @@ export async function produceBuild(container: MedusaContainer, orderId: string, 
       buildRefuse("build_order_evidence_required")
     // The quote, or its net under reverse charge (#1008).
     const charged = buildChargedCents(quote.total_price_cents, order.metadata?.interfacer_vat as any)
-    if (charged === null || Number(line.quantity) !== 1 || order.currency_code !== "eur" ||
-        toCents(order.total) !== charged || toCents(line.unit_price) !== charged) buildRefuse("build_fixed_quote_price_required")
+    if (!buildPriceHolds(charged, order, line)) buildRefuse("build_fixed_quote_price_required")
     // Manual upfront payment must actually have been captured, not merely
     // authorized. Native capture remains a financial action with no REA write.
     const payments = order.payment_collections?.flatMap((p: { payments?: { provider_id: string; captured_at?: string; canceled_at?: string; amount: unknown }[] }) => p.payments ?? []) ?? []

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { buildChargedCents, checkExpired, linePriceUpdate } from "../modules/interfacer/checkout-vat"
+import { buildChargedCents, buildPriceHolds, checkExpired, linePriceUpdate } from "../modules/interfacer/checkout-vat"
 import { checkoutOperationParams } from "../modules/interfacer/signed-envelope"
 import { canonicalOperation } from "../modules/interfacer/envelope-canonical"
 import { vatTreatment, type VatInput } from "../modules/interfacer/vat-treatment"
@@ -48,6 +48,20 @@ test("a build is paid what its VAT treatment charged: the quote, or its net unde
   assert.equal(buildChargedCents(1900, vat(1900, 1900)), 1900)
   assert.equal(buildChargedCents(1900, vat(2500, 2049)), null) // a treatment of another price
   assert.equal(buildChargedCents(1900, { lines: [] }), null)
+})
+
+test("a build refunded in part before it is handed over is still the order that was placed", () => {
+  // Medusa takes refunds off order.total; original_order_total stays what was ordered.
+  const line = { quantity: 1, unit_price: 30 }
+  const order = (total: number, original: number) =>
+    ({ currency_code: "eur", total, summary: { current_order_total: total, original_order_total: original } })
+  assert.equal(buildPriceHolds(3000, order(30, 30), line), true)
+  assert.equal(buildPriceHolds(3000, order(25, 30), line), true)
+  assert.equal(buildPriceHolds(3000, order(30, 28), line), false) // another price was ordered
+  assert.equal(buildPriceHolds(3000, order(30, 30), { quantity: 1, unit_price: 28 }), false)
+  assert.equal(buildPriceHolds(3000, order(30, 30), { quantity: 2, unit_price: 30 }), false)
+  assert.equal(buildPriceHolds(3000, { ...order(30, 30), currency_code: "usd" }, line), false)
+  assert.equal(buildPriceHolds(null, order(30, 30), line), false)
 })
 
 test("a VIES answer used for reverse charge expires: at completion, after the authorization window", () => {
