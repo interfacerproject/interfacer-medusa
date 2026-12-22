@@ -58,7 +58,7 @@ test("commission: percentage plus fixed part, rounded to the cent, never above t
 
 const facts = (f: Partial<OrderFacts> = {}): OrderFacts => ({
   canceled: false, paid: true, captured: true, paid_cents: 1995, refunded_cents: 0, milestone_at: null,
-  open_case: false, ...f,
+  open_case: false, service: false, ...f,
 })
 
 test("cancellation only before handover; return only after it, inside the window", () => {
@@ -81,6 +81,14 @@ test("cancellation only before handover; return only after it, inside the window
     { ok: false, reason: "order_fully_refunded" })
   assert.deepEqual(caseEligibility("cancellation", facts({ canceled: true }), 14, now),
     { ok: false, reason: "order_canceled" })
+})
+
+test("a service sold on its own can be cancelled before delivery, never returned after it", () => {
+  const now = new Date("2026-11-26T12:00:00Z")
+  const delivered = new Date("2026-11-20T12:00:00Z")
+  assert.deepEqual(caseEligibility("cancellation", facts({ service: true, captured: false }), 14, now), { ok: true })
+  assert.deepEqual(caseEligibility("return", facts({ service: true, milestone_at: delivered }), 14, now),
+    { ok: false, reason: "return_not_for_services" })
 })
 
 test("case lifecycle: only the listed transitions exist", () => {
