@@ -9,6 +9,7 @@ import { createInventoryItemsWorkflow, createInventoryLevelsWorkflow, updateProd
 import { seedCommerce } from "./commerce-context"
 import { ensureRegionPaymentProvider } from "./settlement"
 import { requireCommerceMode } from "./deployment"
+import { requireApprovedSeller } from "./seller-approval"
 import { INTERFACER_MODULE } from "./index"
 import { listingSku, sellableOnhand, STOCK_LOCK } from "./listing-stock"
 import type InterfacerService from "./service"
@@ -19,6 +20,7 @@ export async function setupCheckout(container: MedusaContainer, listingId: strin
   const [binding] = await integration.listListingBindings({ id: listingId })
   if (!binding) throw new MedusaError(MedusaError.Types.NOT_FOUND, "listing_not_found")
   await verifyCommerceOperation(auth, "commerce.listing.checkout.setup", { listing_id: listingId }, binding.seller_agent_id)
+  await requireApprovedSeller(container, binding.seller_agent_id)
   const context = await seedCommerce(container)
   return integration.withProjectionLock(STOCK_LOCK, async () => {
     const inventory = container.resolve<IInventoryService>(Modules.INVENTORY)

@@ -30,6 +30,10 @@ and free of local switches (`src/modules/interfacer/deployment.ts`):
 - Every signed envelope is accepted once: its `(person, nonce)` is recorded in
   `interfacer_envelope_nonce` and a replay is refused (`authorization_replayed`).
 - `JWT_SECRET` and `COOKIE_SECRET` of 32+ characters.
+- `INTERFACER_SELLER_ADMINS` (comma-separated Zenflows Person ids): the people
+  who approve sellers. **Set it before upgrading an existing instance.** A
+  person's id is the last part of their profile address in the GUI
+  (`/profile/<id>`).
 
 The marketplace API is served under `/market/*` only. The `/dev/*` aliases,
 the dev signer, fixture identities, standalone listings and the demo login

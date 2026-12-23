@@ -118,6 +118,12 @@ export default defineMiddlewares({ routes: [{
   matcher: "/market/store/seller/tax-profile", method: "GET",
   middlewares: [storefront, authenticate("customer", ["bearer"])],
 }, {
+  matcher: "/market/store/seller/approval", method: "GET",
+  middlewares: [storefront, authenticate("customer", ["bearer"])],
+}, {
+  matcher: "/market/store/seller-approvals", method: "GET",
+  middlewares: [storefront, authenticate("customer", ["bearer"])],
+}, {
   matcher: "/market/receipts", method: "GET",
   middlewares: [storefront, authenticate("customer", ["bearer"])],
 }, {

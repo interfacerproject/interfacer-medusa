@@ -14,6 +14,7 @@ const PILOT = {
   INTERFACER_ZENFLOWS_SERVICE_USER: "medusa", INTERFACER_ZENFLOWS_SERVICE_SEED: "seed",
   INTERFACER_PROXY_KEY: "k".repeat(40), INTERFACER_COMMERCE_AUDIENCE: "interfacer-commerce:dpp-dev",
   JWT_SECRET: "j".repeat(40), COOKIE_SECRET: "c".repeat(40),
+  INTERFACER_SELLER_ADMINS: "06GW434E8K9K8RQ30VN2GMX1HR",
 }
 
 function withEnv<T>(env: Record<string, string | undefined>, run: () => T): T {
@@ -54,9 +55,10 @@ test("pilot config: complete passes; each missing secret or fixture switch is na
   assert.deepEqual(pilotConfigProblems({ INTERFACER_DEPLOYMENT: "staging" }), ["INTERFACER_DEPLOYMENT must be pilot or unset"])
   const broken = pilotConfigProblems({ ...PILOT, NODE_ENV: "development", INTERFACER_AUTH_MODE: "signed-envelope-local",
     INTERFACER_ZENFLOWS_ADMIN: "x", INTERFACER_PROXY_KEY: "short", INTERFACER_COMMERCE_AUDIENCE: "dpp-dev",
-    INTERFACER_ZENFLOWS_SIGNED_WRITES: "false", JWT_SECRET: "supersecret" })
+    INTERFACER_ZENFLOWS_SIGNED_WRITES: "false", JWT_SECRET: "supersecret",
+    INTERFACER_SELLER_ADMINS: "not-a-person" })
   for (const needle of ["NODE_ENV", "INTERFACER_AUTH_MODE", "INTERFACER_ZENFLOWS_ADMIN", "INTERFACER_PROXY_KEY",
-    "INTERFACER_COMMERCE_AUDIENCE", "SIGNED_WRITES", "JWT_SECRET"])
+    "INTERFACER_COMMERCE_AUDIENCE", "SIGNED_WRITES", "JWT_SECRET", "SELLER_ADMINS"])
     assert(broken.some(p => p.includes(needle)), needle)
 })
 

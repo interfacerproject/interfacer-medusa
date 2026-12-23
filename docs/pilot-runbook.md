@@ -148,10 +148,31 @@ after the backup are gone: tell those buyers and sellers.
 | A seller cannot mark an order delivered (`zenflows_mapping_required: …`) | The handover cannot be recorded in Interfacer: the reason names what is missing (buyer Person, unit, registry). Nothing was captured. | A configuration or data problem: open an issue with the order id and the reason. Do not deliver outside the marketplace. |
 | Medusa image not updated after a push to `staging` | The GHCR package is private, so Watchtower cannot pull it; the container opts out of Watchtower. | Rebuild on the host from the `staging` branch (deploy-pilot.md) and `docker compose up -d`. |
 
-## 8. Before onboarding real participants
+## 8. Approving sellers
+
+Nobody can put a service, product or build on sale before an administrator
+approves them. Publishing a design's build requirements needs no approval.
+
+- Administrators are the Person ids in `INTERFACER_SELLER_ADMINS`
+  (`medusa.env`); changing the list needs `docker compose up -d`.
+- The person asks from **Start selling**; every administrator gets a
+  notification. They answer in **Selling → Approve sellers**
+  (`/market/sellers`), signing with their own key. A refusal needs a reason,
+  which the person reads; they may ask again.
+- Suspending an approved seller stops new checkouts at once and keeps them from
+  putting anything on sale. Their listings stay visible in the catalogue, but
+  buying is refused (`seller_not_approved`). They can still withdraw their stock
+  and fulfil, cancel or refund orders already placed.
+- Whoever was already selling when this was introduced starts as approved.
+- Every request and answer stays in `interfacer_seller_approval`, with its
+  signature: `select person_id, revision, status, actor_person_id, created_at
+  from interfacer_seller_approval order by created_at desc`.
+
+## 9. Before onboarding real participants
 
 - [ ] Fresh backup of both databases (section 6).
 - [ ] Daily check clean (section 2).
 - [ ] Each participant signed up on the GUI and can open **Selling**.
+- [ ] Each seller is approved (section 8).
 - [ ] A test stock sale and a test build completed end to end, with the buyer
       notified and the order page showing the Interfacer record.
