@@ -7,6 +7,7 @@ import { MedusaError } from "@medusajs/framework/utils"
 import { INTERFACER_MODULE } from "./index"
 import type InterfacerService from "./service"
 import { requireCommerceMode } from "./deployment"
+import { requireApprovedSeller } from "./seller-approval"
 import { listLiveCatalog } from "./catalog"
 import { fixedPrice, priceCents, rejectionReasons, termsHash, type DesignData, type ServiceData } from "./matching"
 import { verifyZenflowsOperation } from "./zenflows-person"
@@ -145,6 +146,7 @@ export async function registerBuildListing(container: MedusaContainer, body: unk
   if (typeof person !== "string") invalid("invalid_build_listing")
   const params = parseBuildListingParams(body)
   await verifyZenflowsOperation(auth, BUILD_LISTING_OP, body, person)
+  if (params.active) await requireApprovedSeller(container, person)
   const integration = container.resolve<InterfacerService>(INTERFACER_MODULE)
   const catalog = await listLiveCatalog(integration)
   const service = catalog.services.find(s => s.id === params.service_id)

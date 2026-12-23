@@ -14,9 +14,10 @@ import { BuildListing } from "./models/build-listing"
 import { SellerAccount } from "./models/settlement"
 import { AfterSaleCase, Refund } from "./models/aftersale"
 import { SellerTaxProfile, VatCheck } from "./models/vat"
+import { SellerApproval } from "./models/seller-approval"
 
 export default class InterfacerService extends MedusaService({ ListingBinding, ProjectionIntent, IdentityLink, ReaReceipt, Design, Service, BuildQuote, BuildOffer, BuildAcceptance, ZenflowsSync, CatalogEntry, BuildListing,
-  SellerAccount, AfterSaleCase, Refund, SellerTaxProfile, VatCheck }) {
+  SellerAccount, AfterSaleCase, Refund, SellerTaxProfile, VatCheck, SellerApproval }) {
   // Session-scoped lock spans independent Medusa workflow transactions.
   // Only advisory locking here: never SQL-write a Medusa commerce table.
   async withProjectionLock<T>(key: string, work: () => Promise<T>): Promise<T> {

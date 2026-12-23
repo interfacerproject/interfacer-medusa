@@ -10,6 +10,7 @@ import { MedusaError, Modules } from "@medusajs/framework/utils"
 import { updateInventoryLevelsWorkflow } from "@medusajs/medusa/core-flows"
 import { seedCommerce } from "./commerce-context"
 import { requireCommerceMode } from "./deployment"
+import { requireApprovedSeller } from "./seller-approval"
 import { LIVE_POLICY } from "./live-listing"
 import { isServiceListing, requireServiceSeller } from "./service-listing"
 import { readResource } from "./zenflows-registry"
@@ -164,6 +165,8 @@ export async function setListingStock(container: MedusaContainer, listingId: str
   const [binding] = await integration.listListingBindings({ id: listingId })
   if (!binding) throw new MedusaError(MedusaError.Types.NOT_FOUND, "listing_not_found")
   await verifyCommerceOperation(auth, "commerce.listing.stock", { listing_id: listingId, available }, binding.seller_agent_id)
+  // Taking everything off sale is always possible.
+  if (available > 0) await requireApprovedSeller(container, binding.seller_agent_id)
   const context = await seedCommerce(container)
   return integration.withProjectionLock(STOCK_LOCK, () => integration.withProjectionLock(
     resourceStockLock(binding.catalog_resource_id), async () => {

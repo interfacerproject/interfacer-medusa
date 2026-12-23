@@ -4,6 +4,7 @@
 import type { MedusaContainer } from "@medusajs/framework/types"
 import { MedusaError } from "@medusajs/framework/utils"
 import { requireCommerceMode } from "./deployment"
+import { requireApprovedSeller } from "./seller-approval"
 import { projectVerifiedResource } from "./project-resource"
 import { verifyZenflowsOperation } from "./zenflows-person"
 import { derivedDppReference, liveMode, readInstance, readResource } from "./zenflows-registry"
@@ -27,6 +28,7 @@ export async function createLiveListing(container: MedusaContainer, body: unknow
       Object.keys(params).join(",") !== "resource_id" || typeof params.resource_id !== "string" ||
       !ID.test(params.resource_id)) throw new MedusaError(MedusaError.Types.INVALID_DATA, "invalid_live_listing")
   await verifyZenflowsOperation(auth, "commerce.listing.live.create", params, person)
+  await requireApprovedSeller(container, person)
   const [instance, resource] = await Promise.all([readInstance(), readResource(params.resource_id)])
   if (!resource) refuse("listing_resource_unavailable")
   if (resource.spec.id !== instance.specs.product.id) refuse("catalog_spec_mismatch")

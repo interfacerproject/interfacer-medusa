@@ -26,6 +26,7 @@ import { connectStatus, createConnectAccount, onboardingLink, STRIPE_DASHBOARD_U
   type ConnectStatus, type StripeApi } from "./stripe-connect"
 import { verifyCommerceOperation } from "./zenflows-person"
 import { requireCommerceMode } from "./deployment"
+import { requireApprovedSeller } from "./seller-approval"
 import { applyVatTreatment } from "./checkout-vat"
 import { isServiceListing } from "./service-listing"
 import { checkoutEvidence, type CheckoutCart } from "./checkout-guard"
@@ -81,6 +82,7 @@ export async function onboardSeller(container: MedusaContainer, body: unknown, a
     invalid("invalid_payout_onboarding")
   if (!termsMatch(params as unknown as FeeTerms, s.terms)) refuse("seller_terms_outdated")
   await verifyCommerceOperation(auth, ONBOARD_OP, params, person as string)
+  await requireApprovedSeller(container, person as string)
   const integration = integrationOf(container)
   const api = stripeApi()
   return integration.withProjectionLock("interfacer-seller-account:" + person, async () => {
@@ -131,6 +133,9 @@ export async function sellerPaymentsOverview(container: MedusaContainer, person:
 // buyer authorizes anything.
 export async function checkoutSettlement(container: MedusaContainer, seller_person_id: string,
   opts: { live?: boolean } = { live: true }): Promise<Settlement | undefined> {
+  // Also with test payments. Not in the completion hook (live: false): the
+  // checkout middleware has just asked, before anything was reserved.
+  if (opts.live) await requireApprovedSeller(container, seller_person_id)
   const s = paymentSettings()
   if (!s.stripe) return undefined
   const integration = integrationOf(container)

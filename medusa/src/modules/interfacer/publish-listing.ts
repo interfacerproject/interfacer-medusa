@@ -7,6 +7,7 @@ import { INTERFACER_MODULE } from "./index"
 import type InterfacerService from "./service"
 import { seedCommerce } from "./commerce-context"
 import { requireCommerceMode } from "./deployment"
+import { requireApprovedSeller } from "./seller-approval"
 
 // Euros in major units (Medusa v2), NOT cents. Only a signed controller operation
 // can set this. No Store/cart handler consumes priceEUR or a client unit_price.
@@ -24,6 +25,7 @@ export async function publishListing(container: MedusaContainer, listingId: stri
   const [binding] = await integration.listListingBindings({ id: listingId })
   if (!binding) throw new Error("listing_not_found")
   await verifyCommerceOperation(auth, "commerce.listing.publish", { listing_id: listingId, priceEUR }, binding.seller_agent_id)
+  await requireApprovedSeller(container, binding.seller_agent_id)
   const commerce = await seedCommerce(container)
   // Same lock as projection: retries and concurrent publishes cannot add prices.
   return integration.withProjectionLock(binding.operation_key, async () => {

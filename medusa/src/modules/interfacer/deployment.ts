@@ -51,7 +51,22 @@ export function pilotConfigProblems(env: NodeJS.ProcessEnv = process.env): strin
     problems.push("INTERFACER_COMMERCE_AUDIENCE (interfacer-commerce:<instance>)")
   for (const name of ["JWT_SECRET", "COOKIE_SECRET"])
     if ((env[name] ?? "").length < 32) problems.push(`${name} (32+ characters)`)
+  const admins = sellerAdmins(env)
+  if (!admins.length || admins.some(id => !PERSON.test(id)))
+    problems.push("INTERFACER_SELLER_ADMINS (comma-separated Zenflows Person ids who approve sellers)")
   return problems
+}
+
+const PERSON = /^[0-9A-HJKMNP-TV-Z]{26}$/
+
+// Who may approve sellers: Person ids, set only by whoever deploys.
+export function sellerAdmins(env: NodeJS.ProcessEnv = process.env): string[] {
+  return (env.INTERFACER_SELLER_ADMINS ?? "").split(",").map(id => id.trim()).filter(Boolean)
+}
+
+// Always on in a pilot. A local stack opts in, by naming its administrators.
+export function sellerApprovalRequired(env: NodeJS.ProcessEnv = process.env): boolean {
+  return pilotMode(env) || sellerAdmins(env).length > 0
 }
 
 export function assertDeploymentConfig(env: NodeJS.ProcessEnv = process.env) {
